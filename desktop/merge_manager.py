@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.5.3: independent employee count reconciliation, no Excel matching."""
+"""v0.5.4: independent employee count reconciliation, no Excel matching."""
 import json, os, re, tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -9,7 +9,7 @@ from itertools import combinations
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from stockcount import (read_export_documents, digest, norm, valid_quantity,
-                        parse_quantity, MAX_QTY, App as LegacyApp, filehash)
+                        parse_quantity, MAX_QTY, App as LegacyApp, filehash, unidentified)
 
 PROJECT='hangcha-stockcount-merge-project'
 MERGED='hangcha-stockcount-merged-inventory'
@@ -74,6 +74,7 @@ def analyze(records,decisions,acknowledgements):
         r=x['effective']
         for field,value in zip(('erp','partNo'),identity(r)):
             if value:buckets[(r['physicalFloor'],field,value)].append(x)
+        if unidentified(r):buckets[(r['physicalFloor'],'unidentified-note',norm(r.get('note')))].append(x)
     for group in buckets.values():
         for a,b in combinations(group,2):
             k=pair_id(a,b)
@@ -83,7 +84,8 @@ def analyze(records,decisions,acknowledgements):
             ra,rb=a['effective'],b['effective']
             same=identity(ra)==identity(rb)
             kind=('同员工' if norm(ra['worker'])==norm(rb['worker']) else '跨员工')+' · '+('同库位' if a['tokens']==b['tokens'] else '上下级库位重叠')
-            if not same:kind+=' · 编号部分相同'
+            if unidentified(ra) and unidentified(rb):kind+=' · 无编号备注相同（仅疑似，需核实）'
+            elif not same:kind+=' · 编号部分相同'
             conflicts.append(dict(key=k,a=a,b=b,reason=kind,confirmed=bool(ack_reason(acknowledgements.get(k)))))
     return items,sorted(conflicts,key=lambda c:(c['a']['effective']['physicalFloor'],c['a']['effective']['location'],c['key']))
 
@@ -102,6 +104,9 @@ def unique_values(rows,fields):
 
 def aggregate(items,conflicts):
     if any(not c['confirmed'] for c in conflicts):raise ValueError('仍有未解决的重复盘点冲突')
+    # The blank pair is a transport-only bucket required by the existing Oracle v1
+    # envelope. It is not a material identity: acceptedRecords and recordIds
+    # preserve each unidentified observation independently for identity review.
     groups=defaultdict(list)
     for x in items:
         if not x['excluded']:groups[identity(x['effective'])].append(x['effective'])
@@ -112,6 +117,9 @@ def aggregate(items,conflicts):
         locations=[dict(physicalFloor=f,location=l,qty=decimal_sum(r['qty'] for r in sub),recordIds=[r['id'] for r in sub],workers=sorted({r['worker'] for r in sub})) for (f,l),sub in sorted(locs.items())]
         positive=sorted({x['location'] for x in locations if x['qty']>0})
         output.append(dict(erp=erp,partNo=part,qty=decimal_sum(r['qty'] for r in rs),rackNo='/'.join(positive),locations=locations,recordIds=[r['id'] for r in rs],workers=sorted({r['worker'] for r in rs}),names=unique_values(rs,['partName']),measurements=unique_values(rs,['lengthCm','widthCm','heightCm','weightKg']),notes=[dict(recordId=r['id'],worker=r['worker'],note=r['note']) for r in rs if r.get('note')]))
+    for item in output:
+        if not item['erp'] and not item['partNo']:
+            item['unidentifiedTransportOnly']=True
     return output
 
 def coverage(items,shelves):
@@ -135,7 +143,7 @@ def make_output(documents,decisions,acknowledgements):
 class Manager:
     def __init__(self,root):
         self.root=root;self.docs=[];self.decisions={};self.acks={};self.items=[];self.conflicts=[];self.dirty=False
-        root.title('Hangcha StockCount · 员工盘库合并 v0.5.3');root.geometry('1320x780');root.minsize(850,520)
+        root.title('Hangcha StockCount · 员工盘库合并 v0.5.4');root.geometry('1320x780');root.minsize(850,520)
         root.protocol('WM_DELETE_WINDOW',self.close)
         bar=ttk.Frame(root,padding=9);bar.pack(fill='x')
         self.buttons(bar,[('1 导入员工 JSON',self.imports),('保存项目',self.save),('打开项目',self.load),('新建项目',self.clear),('生成手机基准（可选）',self.catalog),('3 生成合并库存 JSON',self.export)])
@@ -143,12 +151,12 @@ class Manager:
         ttk.Label(root,text='本阶段不导入或匹配旧库存 Excel；只处理员工之间及同一员工的疑似重复盘点。',padding=(10,0,10,5)).pack(fill='x')
         self.tabs=ttk.Notebook(root);self.tabs.pack(fill='both',expand=True,padx=10,pady=8)
         conflict_tab=ttk.Frame(self.tabs);record_tab=ttk.Frame(self.tabs);preview_tab=ttk.Frame(self.tabs);cover_tab=ttk.Frame(self.tabs)
-        for t,l in [(conflict_tab,'2 重复盘点冲突'),(record_tab,'全部盘点记录'),(preview_tab,'合并库存预览'),(cover_tab,'库位覆盖提示')]:self.tabs.add(t,text=l)
+        for t,l in [(conflict_tab,'2 重复盘点冲突'),(record_tab,'全部盘点记录'),(preview_tab,'合并库存 / 无编号明细'),(cover_tab,'库位覆盖提示')]:self.tabs.add(t,text=l)
         bar=ttk.Frame(conflict_tab,padding=5);bar.pack(fill='x');self.buttons(bar,[('处理选中冲突',self.resolve),('撤销该冲突决定',self.reset_conflict)])
         self.ct=self.table(conflict_tab,['状态','原因','ERP / Part No. A','员工 A','楼层/库位 A','数量 A','ERP / Part No. B','员工 B','楼层/库位 B','数量 B'],[75,190,200,80,110,65,200,80,110,65]);self.ct.bind('<Double-1>',lambda e:self.safe(self.resolve))
         bar=ttk.Frame(record_tab,padding=5);bar.pack(fill='x');self.buttons(bar,[('查看记录详情',self.details),('修改数量 / 库位',self.edit),('排除记录',self.exclude),('撤销记录决定',self.reset_record)])
         self.rt=self.table(record_tab,['状态','员工','ERP','Part No.','楼层','实际库位','数量','名称','备注'],[85,100,150,180,60,120,70,180,220]);self.rt.bind('<Double-1>',lambda e:self.safe(self.details))
-        self.pt=self.table(preview_tab,['ERP','Part No.','盘库总数量','Rack No.（正库存）','库位明细数','记录数'],[170,220,105,320,100,100])
+        self.pt=self.table(preview_tab,['ERP','Part No. / 待识别备注','盘库总数量','Rack No.（正库存）','库位明细数','记录数'],[170,300,105,260,100,100])
         self.st=self.table(cover_tab,['楼层','货架','涉及员工','盘点记录数','完成标记数'],[80,130,320,150,150]);ttk.Label(cover_tab,text='多员工同货架或重复完成标记仅供复核；不同零件可以放在同一库位，不因此阻断合并。',padding=6).pack(fill='x')
         self.refresh()
     def buttons(self,bar,buttons):
@@ -173,12 +181,16 @@ class Manager:
         for c in sorted(self.conflicts,key=lambda c:c['confirmed']):
             vals=[]
             for x in (c['a'],c['b']):
-                r=x['effective'];vals.extend([' / '.join(identity(r)),r['worker'],f'{r["physicalFloor"]}F {r["location"]}',r['qty']])
+                r=x['effective'];vals.extend([('无编号：'+r['note'] if unidentified(r) else ' / '.join(identity(r))),r['worker'],f'{r["physicalFloor"]}F {r["location"]}',r['qty']])
             self.ct.insert('','end',iid=c['key'],values=['已确认分开' if c['confirmed'] else '待处理',c['reason'],*vals],tags=(() if c['confirmed'] else ('pending',)))
         for x in self.items:
-            r=x['effective'];status='excluded' if x['excluded'] else 'pending' if x['key'] in pending_keys else 'ok';self.rt.insert('','end',iid=x['key'],values=({'excluded':'已排除','pending':'待处理','ok':'有效'}[status],r['worker'],r.get('erp',''),r.get('partNo',''),r['physicalFloor'],r['location'],r['qty'],r.get('partName',''),r.get('note','')),tags=(status,))
+            r=x['effective'];status='excluded' if x['excluded'] else 'pending' if x['key'] in pending_keys else 'ok';self.rt.insert('','end',iid=x['key'],values=({'excluded':'已排除','pending':'待处理','ok':'待识别' if unidentified(r) else '有效'}[status],r['worker'],r.get('erp',''),r.get('partNo',''),r['physicalFloor'],r['location'],r['qty'],r.get('partName',''),r.get('note','')),tags=(status,))
         if not pending:
-            for x in aggregate(self.items,self.conflicts):self.pt.insert('','end',values=(x['erp'],x['partNo'],x['qty'],x['rackNo'],len(x['locations']),len(x['recordIds'])))
+            for x in aggregate(self.items,self.conflicts):
+                if x['erp'] or x['partNo']:self.pt.insert('','end',values=(x['erp'],x['partNo'],x['qty'],x['rackNo'],len(x['locations']),len(x['recordIds'])))
+            for x in self.items:
+                r=x['effective']
+                if not x['excluded'] and unidentified(r):self.pt.insert('','end',values=('待识别',r['note'],r['qty'],r['location'],1,1),tags=('pending',))
         else:self.pt.insert('','end',values=('请先解决全部重复冲突',))
         for x in coverage(self.items,shelves):self.st.insert('','end',values=(x['physicalFloor'],x['shelf'],' / '.join(x['workers']),len(x['recordIds']),len(x['completionIds'])))
     def imports(self):
@@ -240,7 +252,7 @@ class Manager:
         p=filedialog.askopenfilename(filetypes=[('项目','*.json')]);
         if not p or not self.can_discard():return
         d=json.loads(Path(p).read_text(encoding='utf-8-sig'))
-        if d.get('format')!=PROJECT or d.get('version')!=VERSION:raise ValueError('不是 v0.5.3 合并项目；请重新导入原员工 JSON，旧 Excel 行匹配决定不能复用。')
+        if d.get('format')!=PROJECT or d.get('version')!=VERSION:raise ValueError('不是兼容的 v1 合并项目；请重新导入原员工 JSON，旧 Excel 行匹配决定不能复用。')
         self.state(d['documents'],d['recordDecisions'],d['overlapAcknowledgements']);self.docs=d['documents'];self.decisions=d['recordDecisions'];self.acks=d['overlapAcknowledgements'];self.dirty=False;self.refresh()
     def clear(self):
         if not self.can_discard():return

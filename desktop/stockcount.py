@@ -82,6 +82,9 @@ def sheet_headers(ws,row,lastcol):
 def norm(v):
     if isinstance(v,float) and v.is_integer(): v=int(v)
     return str(v if v is not None else '').strip().upper()
+def unidentified(r):
+    return r.get('noPartId') is True and not (norm(r.get('erp')) or norm(r.get('partNo')))
+
 def digest(v): return hashlib.sha256(json.dumps(v,ensure_ascii=False,sort_keys=True,default=str).encode()).hexdigest()
 def filehash(p):
     with open(p,'rb') as f: return hashlib.file_digest(f,'sha256').hexdigest() if hasattr(hashlib,'file_digest') else hashlib.sha256(f.read()).hexdigest()
@@ -113,7 +116,10 @@ def read_export_documents(documents):
     active=[r for r in all_records if not r.get('deleted')]
     for r in active:
         if not valid_quantity(r.get('qty')): raise ValueError(f'数量无效: {r["id"]}')
-        if not norm(r.get('location')) or not (norm(r.get('erp')) or norm(r.get('partNo'))) or not norm(r.get('worker')): raise ValueError(f'零件/库位/员工缺失: {r["id"]}')
+        if not norm(r.get('location')) or not norm(r.get('worker')): raise ValueError(f'库位/员工缺失: {r["id"]}')
+        if r.get('noPartId') is True:
+            if not unidentified(r) or not isinstance(r.get('note'),str) or not r['note'].strip():raise ValueError(f'无编号记录必须无 ERP/图号且备注非空: {r["id"]}')
+        elif not (norm(r.get('erp')) or norm(r.get('partNo'))):raise ValueError(f'零件编号缺失（需明确选择无编号并填写备注）: {r["id"]}')
         if r.get('physicalFloor') not in (1,2,3): raise ValueError(f'物理楼层无效: {r["id"]}')
     live=active+[r for r in all_shelves if not r.get('deleted')]
     batches={str(r.get('session') or '').strip() for r in live}; snapshots={str(r.get('snapshotId') or '') for r in live}

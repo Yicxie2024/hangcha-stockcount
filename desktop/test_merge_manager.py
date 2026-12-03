@@ -63,6 +63,34 @@ class MergeTests(unittest.TestCase):
         for loc,f in [('F0904',1),('A0105',1),('A010406',1),('A0104-II',1),('A010401-IV',1)]:
             with self.subTest(loc=loc),self.assertRaises(ValueError):location_tokens(loc,f)
         self.assertEqual(location_tokens('H130901-III-1-2',3),('H','13','09','01','III','1-2'))
+    def test_unidentified_and_numbered_records_keep_raw_identity(self):
+        a=rec('a',2,erp='',partNo='',noPartId=True,note='black hose',lengthCm=20,weightKg=0.3)
+        b=rec('b',3,erp='',partNo='',noPartId=True,note='steel plate',worker='B')
+        c=rec('c',1)
+        out=make_output(docs([a,c],[b]),{}, {})
+        self.assertEqual(len(out['acceptedRecords']),3)
+        byid={r['id']:r for r in out['acceptedRecords']}
+        self.assertEqual(byid['a'],a);self.assertEqual(byid['b'],b)
+        bucket=next(x for x in out['items'] if not x['erp'] and not x['partNo'])
+        self.assertEqual(bucket['recordIds'],['a','b']);self.assertEqual(bucket['qty'],5)
+        self.assertEqual(len(bucket['notes']),2)
+    def test_blank_identity_requires_explicit_mode_and_note(self):
+        for extra in ({}, {'noPartId':True,'note':'   '}, {'noPartId':True,'note':None}, {'noPartId':'true','note':'hose'}):
+            with self.subTest(extra=extra),self.assertRaises(ValueError):
+                make_output(docs([rec('a',erp='',partNo='',**extra)]),{}, {})
+        with self.assertRaises(ValueError):make_output(docs([rec('a',noPartId=True,note='hose')]),{}, {})
+    def test_unidentified_same_note_overlap_requires_manual_decision(self):
+        a=rec('a',erp='',partNo='',noPartId=True,note='hose')
+        b=rec('b',erp='',partNo='',noPartId=True,note='HOSE',worker='B')
+        _,c=analyze([a,b],{}, {});self.assertEqual(len(c),1);self.assertIn('无编号',c[0]['reason'])
+        with self.assertRaises(ValueError):make_output(docs([a,b]),{}, {})
+        out=make_output(docs([a,b]),{}, {c[0]['key']:'different physical pieces'})
+        self.assertEqual(len(out['acceptedRecords']),2)
+    def test_unidentified_later_revision_adds_real_id(self):
+        a=rec('a',erp='',partNo='',noPartId=True,note='hose')
+        b=rec('a',erp='E1',partNo='',note='hose',updatedAt='2026-11-24T10:00:00Z')
+        out=make_output(docs([a],[b]),{}, {})
+        self.assertEqual(out['acceptedRecords'],[b]);self.assertEqual(out['items'][0]['erp'],'E1')
     def test_no_valid_records(self):
         a=rec('a');
         with self.assertRaises(ValueError):make_output(docs([a]),{digest(a):dict(action='exclude',reason='错误')},{})
