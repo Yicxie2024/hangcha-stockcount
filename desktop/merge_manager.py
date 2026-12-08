@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.5.4: independent employee count reconciliation, no Excel matching."""
+"""v0.5.5: independent employee count reconciliation, no Excel matching."""
 import json, os, re, tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -34,7 +34,7 @@ def location_tokens(location,floor):
     if not m: raise ValueError(f'无效库位：{location}')
     col,row,level,slot,partition,suffix=m.groups()
     if type(floor) is not int or floor not in (1,2,3): raise ValueError('楼层须为1、2或3')
-    if row and not 1<=int(row)<= (8 if col in 'FG' else 13 if col=='H' else 12): raise ValueError(f'货架号无效：{s}')
+    if row and not 1<=int(row)<= (8 if col in 'FG' else 13 if col=='H' else 14): raise ValueError(f'货架号无效：{s}')
     if level and (not 1<=int(level)<=12 or (int(level)-1)//4+1!=floor): raise ValueError(f'高度不属于 {floor}F：{s}')
     if slot and not 1<=int(slot)<=5: raise ValueError(f'箱号无效：{s}')
     return tuple(x for x in (col,row,level,slot,partition,suffix) if x is not None)
@@ -143,7 +143,7 @@ def make_output(documents,decisions,acknowledgements):
 class Manager:
     def __init__(self,root):
         self.root=root;self.docs=[];self.decisions={};self.acks={};self.items=[];self.conflicts=[];self.dirty=False
-        root.title('Hangcha StockCount · 员工盘库合并 v0.5.4');root.geometry('1320x780');root.minsize(850,520)
+        root.title('Hangcha StockCount · 员工盘库合并 v0.5.5');root.geometry('1320x780');root.minsize(850,520)
         root.protocol('WM_DELETE_WINDOW',self.close)
         bar=ttk.Frame(root,padding=9);bar.pack(fill='x')
         self.buttons(bar,[('1 导入员工 JSON',self.imports),('保存项目',self.save),('打开项目',self.load),('新建项目',self.clear),('生成手机基准（可选）',self.catalog),('3 生成合并库存 JSON',self.export)])

@@ -1,4 +1,4 @@
-/* Hangcha StockCount Offline v0.4.7 */
+/* Hangcha StockCount Offline v0.4.8 */
 'use strict';
 const DB_NAME='hangcha-stockcount-01'; let db;let catalog=[];let meta={};let records=[];
 const STEPS=['floor','col','row','level','slot','partition','suffix','part','measure','qty','note'];
@@ -8,6 +8,7 @@ const FIELDS=['col','row','level','slot','partition','suffix'];
 const empty=()=>({floor:0,col:'',row:'',level:'',slot:'',partition:'',suffix:'',partKey:'',erp:'',partNo:'',partName:'',noPartId:false,lengthCm:'',widthCm:'',heightCm:'',weightKg:'',qty:'',mode:'normal',originalLocation:'',note:''});
 let form=empty(),step=0,lastLocation=null,editId=null,workingFloor=0;let shelves=[];let partSearch='', searchTimer=null;
 let closePartSearchViewport=null;
+function maxShelfRow(col){return col==='F'||col==='G'?8:col==='H'?13:14}
 // Normal wizard state (form) is separate from a temporary, uncommitted node edit.
 // An edit holds the original draft until the user explicitly confirms.
 let tempEdit=null, focusBookmark=null, draftTimer=null, persistedDraft=null, savingRecord=false, maxStageReached=0;
@@ -97,7 +98,7 @@ function beginTempEdit(id){
 function checkLocation(x){
  if(x.floor&&!validFloor(x.floor))return '物理楼层必须是1F、2F或3F';
  if(x.col&&!/^[A-P]$/.test(String(x.col)))return '货架列必须是A–P';
- if(x.row){const n=Number(x.row),max=['F','G'].includes(x.col)?8:x.col==='H'?13:12;if(!x.col||!/^\d{2}$/.test(x.row)||n<1||n>max)return `${x.col||'该'}列的货架号无效（允许01–${pad2(max)}）`}
+ if(x.row){const n=Number(x.row),max=maxShelfRow(x.col);if(!x.col||!/^\d{2}$/.test(x.row)||n<1||n>max)return `${x.col||'该'}列的货架号无效（允许01–${pad2(max)}）`}
  if(x.level){const n=Number(x.level);if(!x.row)return '请先填写货架号，再设置高度';if(!validFloor(x.floor)||!/^\d{2}$/.test(x.level)||n<1||n>12||floorFromLevel(x.level)!==Number(x.floor))return `高度 ${x.level} 不属于当前 ${x.floor||'未选'}F`}
  if(x.slot){if(!x.level)return '请先填写高度，再设置箱号';if(!['01','02','03','04','05'].includes(x.slot))return '箱号必须是01–05'}
  if(x.partition){if(!x.slot)return '请先填写箱号，再设置箱层';if(!['I','II','III'].includes(x.partition))return '箱层只允许 I、II、III'}
@@ -326,7 +327,7 @@ function go(view){revealDraftSwipe(false);if(tempEdit&&view!=='count'){showToast
 function pad2(s){const n=String(s).trim();return /^\d{1,2}$/.test(n)?n.padStart(2,'0'):n}
 function canonical(x){const base=(x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'');return base+(x.partition?'-'+x.partition:'')+(x.suffix?'-'+x.suffix:'')}
 function prefix(x){return (x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'')}
-function validLocation(){if(!validFloor(form.floor)||!form.col)return false;if(form.row){const r=Number(form.row);if(r<1||r>(['F','G'].includes(form.col)?8:form.col==='H'?13:12))return false;}if(form.level&&(Number(form.level)<1||Number(form.level)>12||floorFromLevel(form.level)!==Number(form.floor)))return false;return true}
+function validLocation(){if(!validFloor(form.floor)||!form.col)return false;if(form.row){const r=Number(form.row);if(r<1||r>maxShelfRow(form.col))return false;}if(form.level&&(Number(form.level)<1||Number(form.level)>12||floorFromLevel(form.level)!==Number(form.floor)))return false;return true}
 function candidateRows(){
  const query=canonical(form).toUpperCase();if(!query)return {rows:[],exact:0,descendants:0};
  const ranked=[];
@@ -389,9 +390,11 @@ function selectUnidentified(){
  if(tempEdit){exitTempEdit(true);return}
  step=STAGE.measure;renderStep();scheduleDraftSave();
 }
-function renderPartResults(host){
+function renderPartResults(host,count){
  if(!host||!host.isConnected)return;
  host.replaceChildren();
+ host.scrollTop=0;
+ count.textContent='';
  const q=normalizeCode(partSearch);
  if(partSearch.trim()&&q.length<2){host.append(element('p',{class:'mini muted'},'至少输入2个有效字母或数字开始全库搜索。'));return}
  let candidates=[];let total=0;
@@ -413,7 +416,7 @@ function renderPartResults(host){
  }
  const seen=new Set(),unique=[];
  for(const hit of candidates){const c=hit.c,key=(c.erp||'')+'|'+(c.partNo||'');if(seen.has(key))continue;seen.add(key);unique.push(hit);if(unique.length>=20)break}
- host.append(element('p',{class:'mini muted search-count'},q?`匹配 ${total} 条 · 显示前20种`:`本库位候选 ${total} 条`));
+ count.textContent=q?`匹配 ${total} 条 · 显示 ${unique.length} 种`:`本库位候选 ${total} 条`;
  for(const {c,locRank} of unique){
   const match=locRank===2?'✓ 当前位置精确匹配':locRank===1?'△ 更细库位候选':'其他 ERP 登记库位';
   const item=selection(c.partNo||'（Part No. 未登记）',`ERP: ${c.erp||'—'} · ${c.name||''} · ${match} · ${c.location||'库位未知'}`,form.partKey===(c.erp+'|'+c.partNo),()=>selectPart(c));
@@ -437,6 +440,7 @@ function bindPartSearchViewport(panel,search,done){
   frame=0;
   if(panel.contains(document.activeElement))document.activeElement.blur();
   panel.classList.remove('keyboard-search');
+  document.documentElement.classList.remove('part-search-open');
  }
  function fit(){
   frame=0;
@@ -455,8 +459,9 @@ function bindPartSearchViewport(panel,search,done){
   expanded=true;
   keyboardSeen=false;
   fullHeight=Math.max(currentHeight(),window.innerHeight);
-  fit();
   panel.classList.add('keyboard-search');
+  document.documentElement.classList.add('part-search-open');
+  fit();
   window.addEventListener('resize',scheduleFit);
   viewport?.addEventListener('resize',scheduleFit);
   viewport?.addEventListener('scroll',scheduleFit);
@@ -535,7 +540,7 @@ function renderStep(){
   }
   if(key==='row'){
     a.append(blockTitle('选择货架号'));
-    const max=['F','G'].includes(form.col)?8:form.col==='H'?13:12;
+    const max=maxShelfRow(form.col);
     a.append(keyGrid(Array.from({length:max},(_,i)=>pad2(i+1)),form.row,v=>setLocationField('row',v),true));
     if(tempEdit)a.append(clearAction('清空货架号',()=>clearCurrentLocationField('row')));
   }
@@ -568,18 +573,44 @@ function renderStep(){
   const search=element('input',{id:'partQuery',type:'search',placeholder:'例如 920268 / ABS200 / 110025',autocapitalize:'off',autocomplete:'off',inputmode:'search'});
   const done=element('button',{type:'button',class:'tiny part-search-done'},'完成输入');
   search.value=partSearch;search.dataset.draftField='search';
-  const results=element('div',{class:'part-results'});
+  const results=element('div',{id:'partResults',class:'part-results',role:'region','aria-label':'零件候选'});
+  const count=element('p',{class:'mini muted search-count',role:'status'});
+  const more=element('button',{type:'button',class:'tiny part-results-more','aria-controls':'partResults'},'更多候选 ↓');
+  const resultBar=element('div',{class:'part-results-bar'});
+  const atEnd=()=>results.scrollTop+results.clientHeight>=results.scrollHeight-2;
+  function updateScrollHint(){
+    more.hidden=results.scrollHeight-results.clientHeight<=2;
+    const text=atEnd()?'回到顶部 ↑':'更多候选 ↓';
+    if(more.textContent!==text)more.textContent=text;
+  }
+  function refreshResults(){
+    renderPartResults(results,count);
+    updateScrollHint();
+  }
+  more.addEventListener('pointerdown',e=>{if(document.activeElement===search)e.preventDefault()});
+  more.addEventListener('click',()=>{
+    if(atEnd())results.scrollTop=0;
+    else results.scrollBy(0,Math.max(52,results.clientHeight-24));
+  });
+  results.addEventListener('scroll',updateScrollHint,{passive:true});
   search.addEventListener('input',()=>{
     partSearch=search.value;
     clearSelectedPart();
     clearTimeout(searchTimer);
-    searchTimer=setTimeout(()=>renderPartResults(results),130);
+    searchTimer=setTimeout(refreshResults,130);
   });
   search.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
   const searchHeader=element('div',{class:'part-search-header'});
-  searchHeader.append(label,done);wrap.append(searchHeader,search,results);a.append(wrap);
+  searchHeader.append(label,done);resultBar.append(count,more);
+  wrap.append(searchHeader,search,resultBar,results);a.append(wrap);
   bindPartSearchViewport(wrap,search,done);
-  renderPartResults(results);
+  if(typeof ResizeObserver==='function'){
+    const resize=new ResizeObserver(updateScrollHint);
+    resize.observe(results);
+    const closeViewport=closePartSearchViewport;
+    closePartSearchViewport=()=>{resize.disconnect();closeViewport()};
+  }
+  refreshResults();
   const manual=element('details',{class:'manual-part'});
   // When a long Part No. was being typed, keep the manual section expanded after a temporary detour.
   if(!catalog.length||(!form.partKey&&(form.erp||form.partNo)))manual.open=true;

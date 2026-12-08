@@ -3,9 +3,15 @@
 /* v0.3.3: search and four-field measurement panel */
 .part-search{margin:12px 0}
 .part-search input[type=search]{font-size:18px}
-.part-results{margin:12px 0 8px;max-height:49vh;overflow:auto;overscroll-behavior:contain}
+.part-results-bar{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:38px;margin-top:6px}
+.part-results-bar .search-count{margin:0}
+.part-results-more{flex:none;color:#153f66;background:#dceaf7;min-height:36px}
+.part-results-more[hidden]{display:none}
+.part-results{margin:0 0 8px;max-height:49vh;overflow:auto;overscroll-behavior:contain}
 .part-results .choice{margin:8px 0;min-height:70px;align-items:center}
 .part-search-done{display:none}
+html.part-search-open,html.part-search-open body{overflow:hidden;overscroll-behavior:none}
+.part-search-open #count .bottom-actions,.part-search-open nav{visibility:hidden}
 .part-search.keyboard-search{
   position:fixed;
   z-index:14;
@@ -23,7 +29,10 @@
 .keyboard-search .part-search-header label{margin:0}
 .keyboard-search .part-search-done{display:flex;min-height:44px}
 .keyboard-search input[type=search]{flex:none}
-.keyboard-search .part-results{flex:1;min-height:0;max-height:none;margin:8px 0 0}
+.keyboard-search .part-results{flex:1;min-height:0;max-height:none;margin:0;touch-action:pan-y pinch-zoom}
+@media(pointer:coarse){
+  .part-search:not(.keyboard-search) .part-results{max-height:none;overflow:visible}
+}
 .manual-part{border:1px solid #dce5ed;border-radius:12px;background:#fff;padding:12px;margin:16px 0}
 .manual-part summary{font-size:14px;font-weight:700;color:#2b5575;cursor:pointer;min-height:25px}
 .measure-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px;margin:16px 0}

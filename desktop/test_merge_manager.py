@@ -60,9 +60,19 @@ class MergeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'merged.json';atomic_json(p,out);self.assertEqual(json.loads(p.read_text()),out)
     def test_location_validation(self):
-        for loc,f in [('F0904',1),('A0105',1),('A010406',1),('A0104-II',1),('A010401-IV',1)]:
+        for loc,f in [('F0904',1),('G0904',1),('H1404',1),('A1504',1),('A0105',1),
+                      ('A010406',1),('A0104-II',1),('A010401-IV',1)]:
             with self.subTest(loc=loc),self.assertRaises(ValueError):location_tokens(loc,f)
         self.assertEqual(location_tokens('H130901-III-1-2',3),('H','13','09','01','III','1-2'))
+    def test_merge_existing_and_extended_shelves(self):
+        before=rec('existing',1,'A1204')
+        new_13=rec('new-13',2,'A1304')
+        new_14=rec('new-14',3,'A140401-II')
+        out=make_output(docs([before,new_13,new_14]),{},{})
+        self.assertEqual(out['items'][0]['qty'],6)
+        self.assertEqual(out['items'][0]['rackNo'],'A1204/A1304/A140401-II')
+        self.assertEqual({r['id']:r for r in out['acceptedRecords']},
+                         {r['id']:r for r in (before,new_13,new_14)})
     def test_unidentified_and_numbered_records_keep_raw_identity(self):
         a=rec('a',2,erp='',partNo='',noPartId=True,note='black hose',lengthCm=20,weightKg=0.3)
         b=rec('b',3,erp='',partNo='',noPartId=True,note='steel plate',worker='B')
