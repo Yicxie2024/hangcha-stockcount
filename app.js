@@ -1,4 +1,4 @@
-/* Hangcha StockCount Offline v0.4.6: explicit unidentified-item counting, existing local storage preserved. */
+/* Hangcha StockCount Offline v0.4.7 */
 'use strict';
 const DB_NAME='hangcha-stockcount-01'; let db;let catalog=[];let meta={};let records=[];
 const STEPS=['floor','col','row','level','slot','partition','suffix','part','measure','qty','note'];
@@ -7,6 +7,7 @@ const STAGE={floor:0,col:1,row:2,level:3,slot:4,partition:5,suffix:6,part:7,meas
 const FIELDS=['col','row','level','slot','partition','suffix'];
 const empty=()=>({floor:0,col:'',row:'',level:'',slot:'',partition:'',suffix:'',partKey:'',erp:'',partNo:'',partName:'',noPartId:false,lengthCm:'',widthCm:'',heightCm:'',weightKg:'',qty:'',mode:'normal',originalLocation:'',note:''});
 let form=empty(),step=0,lastLocation=null,editId=null,workingFloor=0;let shelves=[];let partSearch='', searchTimer=null;
+let closePartSearchViewport=null;
 // Normal wizard state (form) is separate from a temporary, uncommitted node edit.
 // An edit holds the original draft until the user explicitly confirms.
 let tempEdit=null, focusBookmark=null, draftTimer=null, persistedDraft=null, savingRecord=false, maxStageReached=0;
@@ -321,7 +322,7 @@ function req(store,method,...args){return new Promise((resolve,reject)=>{const t
 function all(store){return req(store,'getAll')}
 async function load(){records=(await all('records')).filter(r=>!r.deleted);catalog=await all('catalog');shelves=await all('shelves');const m=await all('metadata');meta=Object.fromEntries(m.map(x=>[x.key,x.value]));$('worker').value=safeLocalStorage.getItem('worker')||'';$('session').value=safeLocalStorage.getItem('session')||new Date().getFullYear()+'年度盘库';persistedDraft=meta.activeDraft||null;lastLocation=meta.lastLocation||null;workingFloor=validFloor(meta.workingFloor)?Number(meta.workingFloor):(validFloor(lastLocation?.floor)?Number(lastLocation.floor):floorFromLevel(lastLocation?.level));refreshStats()}
 function refreshStats(){const stats={shelfCount:shelves.filter(x=>!x.deleted).length,recordCount:records.length,catalogCount:catalog.length,catalogInfo:meta.catalogName?`${meta.catalogName} · ${catalog.length} 行 · ${meta.snapshotId||''}`:'尚未导入库存基准'};for(const [id,value] of Object.entries(stats)){const el=$(id);if(el)el.textContent=value;else console.warn('Missing optional UI element:',id)}}
-function go(view){revealDraftSwipe(false);if(tempEdit&&view!=='count'){showToast('请先确认或返回临时修改');return}for(const e of document.querySelectorAll('.view'))e.classList.toggle('active',e.id===view);for(const e of document.querySelectorAll('nav button'))e.classList.toggle('active',e.dataset.view===view);if(view==='history'){renderHistory();renderShelves()}if(view==='count'){renderStep();scheduleDraftSave()}window.scrollTo({top:0,behavior:'instant'})}
+function go(view){revealDraftSwipe(false);if(tempEdit&&view!=='count'){showToast('请先确认或返回临时修改');return}if(view!=='count')closePartSearchViewport?.();for(const e of document.querySelectorAll('.view'))e.classList.toggle('active',e.id===view);for(const e of document.querySelectorAll('nav button'))e.classList.toggle('active',e.dataset.view===view);if(view==='history'){renderHistory();renderShelves()}if(view==='count'){renderStep();scheduleDraftSave()}window.scrollTo({top:0,behavior:'instant'})}
 function pad2(s){const n=String(s).trim();return /^\d{1,2}$/.test(n)?n.padStart(2,'0'):n}
 function canonical(x){const base=(x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'');return base+(x.partition?'-'+x.partition:'')+(x.suffix?'-'+x.suffix:'')}
 function prefix(x){return (x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'')}
@@ -421,6 +422,55 @@ function renderPartResults(host){
  }
  if(!unique.length)host.append(element('p',{class:'mini muted'},q?'没有匹配结果。可在下方手动输入编号，并保留当前实际库位。':'此库位没有匹配零件，可以搜索编号。'));
 }
+function bindPartSearchViewport(panel,search,done){
+ const viewport=window.visualViewport;
+ const touchScreen=window.matchMedia('(pointer: coarse)');
+ let frame=0,expanded=false,fullHeight=0,keyboardSeen=false;
+ const currentHeight=()=>viewport?.height??window.innerHeight;
+ function close(){
+  if(!expanded)return;
+  expanded=false;
+  window.removeEventListener('resize',scheduleFit);
+  viewport?.removeEventListener('resize',scheduleFit);
+  viewport?.removeEventListener('scroll',scheduleFit);
+  cancelAnimationFrame(frame);
+  frame=0;
+  if(panel.contains(document.activeElement))document.activeElement.blur();
+  panel.classList.remove('keyboard-search');
+ }
+ function fit(){
+  frame=0;
+  const height=currentHeight();
+  // Browser chrome can move slightly. A much shorter viewport indicates a keyboard.
+  if(height<fullHeight-100)keyboardSeen=true;
+  else if(keyboardSeen){close();return}
+  panel.style.setProperty('--part-view-top',Math.max(0,viewport?.offsetTop??0)+'px');
+  panel.style.setProperty('--part-view-height',Math.floor(height)+'px');
+ }
+ function scheduleFit(){
+  if(!frame)frame=requestAnimationFrame(fit);
+ }
+ search.addEventListener('focus',()=>{
+  if(expanded||!touchScreen.matches)return;
+  expanded=true;
+  keyboardSeen=false;
+  fullHeight=Math.max(currentHeight(),window.innerHeight);
+  fit();
+  panel.classList.add('keyboard-search');
+  window.addEventListener('resize',scheduleFit);
+  viewport?.addEventListener('resize',scheduleFit);
+  viewport?.addEventListener('scroll',scheduleFit);
+ });
+ panel.addEventListener('focusout',e=>{
+  // A tap on an iOS result can blur the field before the click arrives.
+  if(e.relatedTarget&&e.relatedTarget!==document.body&&!panel.contains(e.relatedTarget))close();
+ });
+ panel.addEventListener('keydown',e=>{
+  if(expanded&&e.key==='Escape'){e.preventDefault();close()}
+ });
+ done.addEventListener('click',close);
+ closePartSearchViewport=close;
+}
 function parsedReference(c){
  const result={lengthCm:'',widthCm:'',heightCm:'',weightKg:''};
  const dims=String(c.referenceDimensions||'').trim().match(/^(\d+(?:[.,]\d+)?)\s*[*x×X]\s*(\d+(?:[.,]\d+)?)\s*[*x×X]\s*(\d+(?:[.,]\d+)?)$/);
@@ -435,6 +485,8 @@ function validMeasurements(){for(const [field,label] of [['lengthCm','长'],['wi
  if(!/^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(text)||!Number.isFinite(measurementValue(text))||measurementValue(text)<=0||measurementValue(text)>1000000){showToast(label+'请输入大于0的数字，或留空');return false}
  }return true}
 function renderStep(){
+  closePartSearchViewport?.();
+  closePartSearchViewport=null;
   revealDraftSwipe(false);
   const discardButton=$('discardDraftBtn'),swipeMore=$('draftSwipeMore');
   if(discardButton){discardButton.textContent=editId?'放弃修改':'删除草稿';discardButton.setAttribute('aria-label',editId?'放弃本次未保存的修改':'删除当前未保存的盘点草稿')}
@@ -512,8 +564,9 @@ function renderStep(){
   const unknown=element('button',{type:'button',class:'secondary',onclick:selectUnidentified},unidentified(form)?'✓ 已选：无零件号 / ERP（备注必填）':'无零件号 / ERP（备注必填）');
   a.append(unknown);
   const wrap=element('div',{class:'part-search'});
-  const label=element('label',{},'Part No. / ERP 搜索');
-  const search=element('input',{type:'search',placeholder:'例如 920268 / ABS200 / 110025',autocapitalize:'off',autocomplete:'off',inputmode:'search'});
+  const label=element('label',{for:'partQuery'},'Part No. / ERP 搜索');
+  const search=element('input',{id:'partQuery',type:'search',placeholder:'例如 920268 / ABS200 / 110025',autocapitalize:'off',autocomplete:'off',inputmode:'search'});
+  const done=element('button',{type:'button',class:'tiny part-search-done'},'完成输入');
   search.value=partSearch;search.dataset.draftField='search';
   const results=element('div',{class:'part-results'});
   search.addEventListener('input',()=>{
@@ -523,7 +576,9 @@ function renderStep(){
     searchTimer=setTimeout(()=>renderPartResults(results),130);
   });
   search.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
-  wrap.append(label,search,results);a.append(wrap);
+  const searchHeader=element('div',{class:'part-search-header'});
+  searchHeader.append(label,done);wrap.append(searchHeader,search,results);a.append(wrap);
+  bindPartSearchViewport(wrap,search,done);
   renderPartResults(results);
   const manual=element('details',{class:'manual-part'});
   // When a long Part No. was being typed, keep the manual section expanded after a temporary detour.
