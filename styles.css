@@ -228,3 +228,38 @@ body.temp-edit #count .bottom-actions #nextBtn.node-apply:active{background:#dbe
 #count .draft-swipe-more:focus-visible,#count .draft-swipe-actions button:focus-visible{outline:3px solid #f2a257;outline-offset:-3px}
 body.undo-visible #toast{bottom:calc(146px + env(safe-area-inset-bottom,0px))}
 @media(prefers-reduced-motion:reduce){#count .draft-swipe-front{transition:none}}
+
+/* The lookup dialog uses a single results scroller, separate from the count wizard. */
+.lookup-dialog {
+  position: fixed;
+  inset: calc(var(--lookup-top, 0px) + 12px) 0 auto;
+  margin: 0 auto;
+  width: min(94vw, 560px);
+  max-height: calc(var(--lookup-height, 100dvh) - 24px);
+  border: 1px solid #d6e2ed;
+  border-radius: 17px;
+  padding: 14px;
+  color: #15324e;
+  background: #f3f6fa;
+  overflow: hidden;
+}
+.lookup-dialog[open] { display: flex; flex-direction: column; }
+.lookup-dialog::backdrop { background: #102b46a8; }
+.lookup-header, .lookup-input, .lookup-result-header { display: flex; align-items: center; gap: 8px; }
+.lookup-header, .lookup-result-header { justify-content: space-between; }
+.lookup-header h2, .lookup-source, #lookupStatus { margin: 0; }
+.lookup-header > div { min-width: 0; }
+.lookup-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lookup-dialog .tiny { min-height: 44px; flex: none; }
+.lookup-dialog .tiny[hidden] { display: none; }
+.lookup-dialog .tiny:disabled { opacity: .48; }
+.lookup-result-header { min-height: 34px; margin: 3px 0; }
+.lookup-results { list-style: none; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+.lookup-results li + li { margin-top: 7px; }
+.lookup-results li > * {
+  width: 100%; text-align: left; font: inherit; color: inherit; background: white;
+  border: 1px solid #d6e2ed; border-radius: 12px; padding: 10px 12px; overflow-wrap: anywhere;
+}
+.lookup-description { display: block; color: #526a80; font-size: .86rem; margin-top: 3px; }
+.lookup-locations { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 7px; font-size: .84rem; }
+.lookup-location { background: #e6eff9; color: #153f66; font-weight: 750; padding: 4px 8px; border-radius: 7px; }
