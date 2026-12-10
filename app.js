@@ -1,5 +1,6 @@
-/* Hangcha StockCount Offline v0.4.10 */
+/* Hangcha StockCount Offline v0.4.11 */
 'use strict';
+const wheelMode=()=>typeof usesWheelPicker==='function'&&usesWheelPicker();
 const DB_NAME='hangcha-stockcount-01'; let db;let catalog=[];let meta={};let records=[];
 const STEPS=['floor','col','row','level','slot','partition','suffix','part','measure','qty','note'];
 const TITLES=['选择物理楼层','选择列','选择货架号','选择高度','选择箱号','选择箱层','输入备注号','选择零件','尺寸 / 重量','实际数量','备注'];
@@ -146,7 +147,8 @@ function resolvedTempProposal(confirmCascade){
  return x;
 }
 function recordValidationError(x){
- if(!x||!validFloor(x.floor))return '请先选择有效物理楼层';
+ if(wheelMode()&&!x?.col)return '请先选择货架列';
+ if(!x||!validFloor(x.floor))return wheelMode()?'请选择高度，或给短库位补选楼层':'请先选择有效物理楼层';
  if(!x.col)return '请先选择货架列';
  const locError=checkLocation(x);if(locError)return locError;
  if(x.noPartId===true&&hasPartId(x))return '无编号模式不能同时填写零件编号';
@@ -163,6 +165,14 @@ function recordValidationError(x){
 }
 function refreshSaveAction(){
  const b=$('finishBtn');if(!b)return;
+ if(wheelMode()){
+  b.style.display=step>STAGE.suffix?'flex':'none';
+  b.textContent=editId?'保存修改':'保存本条';
+  b.disabled=savingRecord;
+  $('nextBtn').disabled=savingRecord;
+  updateWheelTabs();
+  return;
+ }
  const proposed=proposedSaveForm();
  const ready=!recordValidationError(proposed);
  // A complete draft can be saved from any step. The normal note page already
@@ -175,6 +185,7 @@ function refreshSaveAction(){
 }
 async function saveDirect(){
  if(savingRecord)return false;
+ if(wheelMode())flushWheelEditors?.();
  const proposed=resolvedTempProposal(true);
  if(!proposed)return false;
  if(tempEdit){
@@ -236,7 +247,7 @@ function buildLocationPreview(host,x,active){
 function updateLocationView(){
  const host=$('locPreview');if(host){
   const origin=tempEdit?tempEdit.originalForm:form;
-  const active=tempEdit?-1:step>=STAGE.col&&step<=STAGE.suffix?step-1:-1;
+  const active=wheelMode()||tempEdit?-1:step>=STAGE.col&&step<=STAGE.suffix?step-1:-1;
   buildLocationPreview(host,origin,active);
  }
  const pending=$('pendingLocation');if(pending){
@@ -252,8 +263,14 @@ function updateLocationView(){
    pending.textContent='待确认：'+(canonical(next)||'—')+hint;
   }
  }
- const change=$('changeFloor');if(change)change.textContent=currentFloor()?`切换 ${currentFloor()}F`:'选楼层';
- renderTrail();
+ if(wheelMode()){
+  const label=$('locationLabel');
+  if(label)label.textContent='实际库位'+(currentFloor()?` · ${currentFloor()}F`:'');
+ }else{
+  const label=$('locationLabel');if(label)label.textContent='当前实际库位';
+  const change=$('changeFloor');if(change)change.textContent=currentFloor()?`切换 ${currentFloor()}F`:'选楼层';
+  renderTrail();
+ }
 }
 function setLocationField(field,value){
  if(form[field]===value)return;
@@ -324,13 +341,14 @@ function req(store,method,...args){return new Promise((resolve,reject)=>{const t
 function all(store){return req(store,'getAll')}
 async function load(){records=(await all('records')).filter(r=>!r.deleted);catalog=await all('catalog');shelves=await all('shelves');const m=await all('metadata');meta=Object.fromEntries(m.map(x=>[x.key,x.value]));$('worker').value=safeLocalStorage.getItem('worker')||'';$('session').value=safeLocalStorage.getItem('session')||new Date().getFullYear()+'年度盘库';persistedDraft=meta.activeDraft||null;lastLocation=meta.lastLocation||null;workingFloor=validFloor(meta.workingFloor)?Number(meta.workingFloor):(validFloor(lastLocation?.floor)?Number(lastLocation.floor):floorFromLevel(lastLocation?.level));refreshStats()}
 function refreshStats(){const stats={shelfCount:shelves.filter(x=>!x.deleted).length,recordCount:records.length,catalogCount:catalog.length,catalogInfo:meta.catalogName?`${meta.catalogName} · ${catalog.length} 行 · ${meta.snapshotId||''}`:'尚未导入库存基准'};for(const [id,value] of Object.entries(stats)){const el=$(id);if(el)el.textContent=value;else console.warn('Missing optional UI element:',id)}}
-function go(view){revealDraftSwipe(false);if(tempEdit&&view!=='count'){showToast('请先确认或返回临时修改');return}if(view!=='count')closePartSearchViewport?.();for(const e of document.querySelectorAll('.view'))e.classList.toggle('active',e.id===view);for(const e of document.querySelectorAll('nav button'))e.classList.toggle('active',e.dataset.view===view);if(view==='history'){renderHistory();renderShelves()}if(view==='count'){renderStep();scheduleDraftSave()}window.scrollTo({top:0,behavior:'instant'})}
+function go(view){revealDraftSwipe(false);if(tempEdit&&view!=='count'){showToast('请先确认或返回临时修改');return}if(view!=='count'){if(!savingRecord&&wheelMode()&&$('count').classList.contains('active'))flushWheelEditors?.();closePartSearchViewport?.();}for(const e of document.querySelectorAll('.view'))e.classList.toggle('active',e.id===view);for(const e of document.querySelectorAll('nav button'))e.classList.toggle('active',e.dataset.view===view);if(view==='history'){renderHistory();renderShelves()}if(view==='count'){renderStep();scheduleDraftSave()}window.scrollTo({top:0,behavior:'instant'})}
 function pad2(s){const n=String(s).trim();return /^\d{1,2}$/.test(n)?n.padStart(2,'0'):n}
 function canonical(x){const base=(x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'');return base+(x.partition?'-'+x.partition:'')+(x.suffix?'-'+x.suffix:'')}
 function prefix(x){return (x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'')}
 function validLocation(){if(!validFloor(form.floor)||!form.col)return false;if(form.row){const r=Number(form.row);if(r<1||r>maxShelfRow(form.col))return false;}if(form.level&&(Number(form.level)<1||Number(form.level)>12||floorFromLevel(form.level)!==Number(form.floor)))return false;return true}
 function candidateRows(){
  const query=canonical(form).toUpperCase();if(!query)return {rows:[],exact:0,descendants:0};
+ const base=prefix(form).toUpperCase();
  const ranked=[];
  for(const c of catalog){
    const locs=c.locations?.length?c.locations:[c.location];
@@ -339,7 +357,6 @@ function candidateRows(){
      const loc=String(raw||'').toUpperCase().trim();
      if(loc===query){rank=2;break}
      // A prefix may only match at a component boundary, not across a numeric field.
-     const base=prefix(form).toUpperCase();
      if(query===base && !form.partition && !form.suffix){
        if(loc.startsWith(base) && (loc.length===base.length || (base.length===1? /^\d/.test(loc.slice(1)) : (base.length===3?/^\d/.test(loc.slice(3)):base.length===5? /^\d|-/.test(loc.slice(5)): loc[base.length]==='-')))) rank=Math.max(rank,1);
      }else if(loc.startsWith(query+'-')) rank=Math.max(rank,1);
@@ -384,12 +401,14 @@ function selectPart(c){
  const changed=form.partKey!==(c.erp+'|'+c.partNo);
  form.partKey=c.erp+'|'+c.partNo;form.erp=c.erp||'';form.partNo=c.partNo||'';form.partName=c.name||'';form.noPartId=false;
  if(changed&&!tempEdit&&['lengthCm','widthCm','heightCm','weightKg'].some(k=>form[k]!==''))showToast('零件已更换，请核对原有尺寸与重量');
- if(tempEdit){exitTempEdit(true);return}step=STAGE.measure;renderStep();
+ if(tempEdit){exitTempEdit(true);return}
+ if(wheelMode()){step=STAGE.part;renderStep();return}
+ step=STAGE.measure;renderStep();
 }
 function selectUnidentified(){
  clearTimeout(searchTimer);clearSelectedPart();form.noPartId=true;partSearch='';
  if(tempEdit){exitTempEdit(true);return}
- step=STAGE.measure;renderStep();scheduleDraftSave();
+ step=wheelMode()?STAGE.part:STAGE.measure;renderStep();scheduleDraftSave();
 }
 function renderPartResults(host,count){
  if(!host||!host.isConnected)return;
@@ -420,7 +439,10 @@ function renderPartResults(host,count){
  count.textContent=q?`匹配 ${total} 条 · 显示 ${unique.length} 种`:`本库位候选 ${total} 条`;
  for(const {c,locRank} of unique){
   const match=locRank===2?'✓ 当前位置精确匹配':locRank===1?'△ 更细库位候选':'其他 ERP 登记库位';
-  const item=selection(c.partNo||'（Part No. 未登记）',`ERP: ${c.erp||'—'} · ${c.name||''} · ${match} · ${c.location||'库位未知'}`,form.partKey===(c.erp+'|'+c.partNo),()=>selectPart(c));
+  const qty=c.bookQty;
+  const known=(typeof qty==='number'||typeof qty==='string'&&qty.trim()!=='')&&Number.isFinite(Number(qty));
+  const reference=wheelMode()?` · 原库存（基准）${known?qty:'未知'}`:'';
+  const item=selection(c.partNo||'（Part No. 未登记）',`ERP: ${c.erp||'—'} · ${c.name||''} · ${match} · ${c.location||'库位未知'}${reference}`,form.partKey===(c.erp+'|'+c.partNo),()=>selectPart(c));
   item.setAttribute('role','button');item.setAttribute('tabindex','0');item.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectPart(c)}});
   host.append(item);
  }
@@ -499,6 +521,18 @@ function renderStep(){
   if(swipeMore)swipeMore.setAttribute('aria-label',editId?'展开放弃修改操作':'展开删除当前草稿操作');
   if(!tempEdit)maxStageReached=Math.max(maxStageReached,step);
   const key=STEPS[step];
+  document.body.classList.toggle('wheel-entry',wheelMode());
+  if(wheelMode()){
+   document.body.classList.remove('temp-edit','floor-stage');
+   $('editBanner').hidden=true;
+   $('backBtn').style.display='none';$('skipBtn').style.display='none';
+   $('nextBtn').classList.remove('node-apply','record-save');
+   $('nextBtn').style.display=step<=STAGE.suffix?'flex':'none';$('nextBtn').textContent='录入货物 →';
+   const host=$('stepArea');host.replaceChildren();
+   renderWheelWorkspace(host);updateLocationView();refreshSaveAction();scheduleDraftSave();
+   return;
+  }
+  $('backBtn').style.display='';
   document.body.classList.toggle('temp-edit',Boolean(tempEdit));
   document.body.classList.toggle('floor-stage',key==='floor');
   const banner=$('editBanner');if(banner){banner.hidden=!tempEdit;if(tempEdit)banner.textContent='临时修改 · '+nodeById(tempEdit.target).label;} 
@@ -565,8 +599,12 @@ function renderStep(){
     a.append(blockTitle('备注号（可选）'));
     a.append(entry(form.suffix,'例如 1 / AB12 / 001',v=>setLocationField('suffix',v.trim().toUpperCase()),'text','suffix'));
   }
+ renderCargoFields(a,key);
+ refreshSaveAction();
+}
+function renderCargoFields(a,key){
  if(key==='part'){
-  a.append(blockTitle('选择零件'));
+  if(!wheelMode())a.append(blockTitle('选择零件'));
   const unknown=element('button',{type:'button',class:'secondary',onclick:selectUnidentified},unidentified(form)?'✓ 已选：无零件号 / ERP（备注必填）':'无零件号 / ERP（备注必填）');
   a.append(unknown);
   const wrap=element('div',{class:'part-search'});
@@ -585,6 +623,7 @@ function renderStep(){
     if(more.textContent!==text)more.textContent=text;
   }
   function refreshResults(){
+    results.inert=false;results.removeAttribute('aria-busy');
     renderPartResults(results,count);
     updateScrollHint();
   }
@@ -598,7 +637,7 @@ function renderStep(){
     partSearch=search.value;
     clearSelectedPart();
     clearTimeout(searchTimer);
-    searchTimer=setTimeout(refreshResults,130);
+    searchTimer=setTimeout(refreshResults,wheelMode()?180:130);
   });
   search.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
   const searchHeader=element('div',{class:'part-search-header'});
@@ -622,6 +661,7 @@ function renderStep(){
   manual.append(entry(form.partNo,'Part No.',v=>{form.partNo=v.trim();form.partKey='';form.partName='';form.noPartId=false},'text','partNo'));
   a.append(manual);
   if(form.erp||form.partNo||form.partKey||unidentified(form))a.append(clearAction('清空已选零件',()=>{clearSelectedPart();if(tempEdit){exitTempEdit(true);return}renderStep();showToast('已清空临时零件选择，保存前需重新选定')}));
+  return refreshResults;
  }
  if(key==='measure'){
   a.append(blockTitle('尺寸与重量（选填）'));
@@ -654,7 +694,7 @@ function renderStep(){
     input.addEventListener('keydown',e=>{
       if(e.key!=='Enter')return;e.preventDefault();
       const inputs=[...a.querySelectorAll('.measure-section input')],idx=inputs.indexOf(input);
-      if(idx<inputs.length-1)inputs[idx+1].focus();else{input.blur();if(!tempEdit)next()}
+      if(idx<inputs.length-1)inputs[idx+1].focus();else{input.blur();if(!tempEdit&&!wheelMode())next()}
     });
     wrap.append(input);
     const clear=element('button',{class:'measure-clear',type:'button','aria-label':`清空${label}`,onclick:()=>{form[field]='';input.value='';if(tempEdit){exitTempEdit(true);return}refreshSaveAction();scheduleDraftSave();input.focus()}},'× 清空');
@@ -666,8 +706,7 @@ function renderStep(){
   if(!tempEdit||tempEdit.target==='weight')a.append(weightBox);
  }
 if(key==='qty'){a.append(blockTitle('实际数量','支持小数，例如 0.5 对；0 表示已检查但无货'));a.append(entry(form.qty,'数量，例如 12.5',v=>form.qty=v,'text','qty'));const plus=element('div',{class:'keys three'});for(const n of ['1','2','3','4','5','6','7','8','9','.','0','⌫']){plus.append(element('button',{class:'key',onclick:()=>{if(n==='清除'){form.qty='';if(tempEdit){exitTempEdit(true);return}}else if(n==='⌫')form.qty=form.qty.slice(0,-1);else if(n==='.') {if(!/[.,]/.test(form.qty))form.qty+=(form.qty?'':'0')+'.'}else form.qty+=n;renderStep()}},n))}a.append(plus)}
-if(key==='note'){const unknown=unidentified(form);a.append(blockTitle(unknown?'备注（必填）':'备注（可选）',unknown?'请描述实物名称、外观、规格或用途，供后续确认编号。':''));const t=element('textarea',{placeholder:unknown?'例如：黑色液压油管，两个弯头，无标签':'输入备注，不需要可留空',rows:'4'});if(unknown)t.required=true;t.value=form.note;t.dataset.draftField='note';t.addEventListener('input',()=>form.note=t.value);a.append(t);a.append(clearAction('清空备注',()=>{form.note='';t.value='';if(tempEdit){exitTempEdit(true);return}refreshSaveAction();scheduleDraftSave();t.focus()}));const s=element('div',{class:'panel'});const dims=['lengthCm','widthCm','heightCm'].map(k=>form[k]||'—').join(' × ');s.append(element('h3',{},'保存前核对'),element('p',{class:'mini'},`库位：${canonical(form)}\nPart No.：${form.partNo||'—'}\nERP：${form.erp||'—'}\n尺寸：${dims} cm · 重量：${form.weightKg||'—'} kg\n数量：${form.qty}`));s.style.whiteSpace='pre-line';if(!tempEdit)a.append(s)}
- refreshSaveAction();
+if(key==='note'){const unknown=unidentified(form);a.append(blockTitle(unknown?'备注（必填）':'备注（可选）',unknown?'请描述实物名称、外观、规格或用途，供后续确认编号。':''));const t=element('textarea',{placeholder:unknown?'例如：黑色液压油管，两个弯头，无标签':'输入备注，不需要可留空',rows:'4'});if(unknown)t.required=true;t.value=form.note;t.dataset.draftField='note';t.addEventListener('input',()=>form.note=t.value);a.append(t);a.append(clearAction('清空备注',()=>{form.note='';t.value='';if(tempEdit){exitTempEdit(true);return}refreshSaveAction();scheduleDraftSave();t.focus()}));const s=element('div',{class:'panel'});const dims=['lengthCm','widthCm','heightCm'].map(k=>form[k]||'—').join(' × ');s.append(element('h3',{},'保存前核对'),element('p',{class:'mini'},`库位：${canonical(form)}\nPart No.：${form.partNo||'—'}\nERP：${form.erp||'—'}\n尺寸：${dims} cm · 重量：${form.weightKg||'—'} kg\n数量：${form.qty}`));s.style.whiteSpace='pre-line';if(!tempEdit&&!wheelMode())a.append(s)}
 }
 function validStep(){
   const k=STEPS[step];
@@ -682,7 +721,11 @@ function validStep(){
   if(k==='qty'&&!validQuantity(form.qty)){showToast('请输入非负数量（支持小数）');return false}
   return true;
 }
-async function next(){if(savingRecord)return;if(tempEdit){exitTempEdit(true);return}if(!validStep())return;if(step===STAGE.note){await saveDirect();return}step++;renderStep()}
+async function next(){if(savingRecord)return;if(wheelMode()){
+ flushWheelEditors?.();
+ if(!form.col||!validLocation()){showToast(!form.col?'请先选择货架列':'请选择高度，或给短库位补选楼层');return}
+ openWheelCargo(wheelReturnStage??STAGE.part);return;
+ }if(tempEdit){exitTempEdit(true);return}if(!validStep())return;if(step===STAGE.note){await saveDirect();return}step++;renderStep()}
 function stopLocation(){
  if(tempEdit)return;
   if(!form.col||!validLocation()){showToast('请先选有效库位');return}
@@ -723,7 +766,7 @@ async function saveRecord(proposed=form){
   // current draft and pending node edit instead of pretending to have saved.
   await req('records','put',data);
   if(!wasEditing){
-   try{await req('metadata','put',{key:'lastLocation',value:clone(proposed)})}catch(e){console.warn('Could not persist last location',e)}
+   try{await req('metadata','put',{key:'lastLocation',value:clone(proposed)});if(wheelMode())await req('metadata','put',{key:'workingFloor',value:Number(proposed.floor)})}catch(e){console.warn('Could not persist last location',e)}
    lastLocation=clone(proposed);
   }
   editId=null;tempEdit=null;focusBookmark=null;partSearch='';maxStageReached=0;
@@ -749,6 +792,7 @@ function startNew(){
  const session=$('session').value.trim();safeLocalStorage.setItem('worker',who);safeLocalStorage.setItem('session',session);
  // Never silently discard unfinished work, including partly typed search and notes.
  const d=persistedDraft;
+ if(wheelMode())wheelReturnStage=null;
  if(d&&d.form&&hasUnfinishedInput(d)&&d.worker===who&&d.session===session&&confirm('检测到本机未完成的盘点草稿。\n点击「确定」继续上次输入；点击「取消」开始新记录。')){
   form={...empty(),...clone(d.form)};step=Math.max(0,Math.min(STEPS.length-1,Number(d.step)||0));maxStageReached=Math.max(step,Number(d.maxStageReached)||step);partSearch=String(d.partSearch||'');editId=d.editId||null;
   tempEdit=null;go('count');return;
@@ -918,5 +962,6 @@ function currentShelf(){const c=form.col||'';const r=form.row||'';return c&&r?c+
 async function completeShelf(){const shelf=currentShelf();if(!shelf){showToast('请先选择列和货架号');return}const worker=$('worker').value.trim();const session=$('session').value.trim();if(!worker){showToast('请先填写盘点人');return}if(!confirm(`确认 ${currentFloor()}F · ${shelf} 的盘点已完成？\n这只是完成标记，不代表所有货物数量正确，也不阻止后续补盘。`))return;const id=crypto.randomUUID(),now=new Date().toISOString();await req('shelves','put',{id,shelf,physicalFloor:currentFloor(),worker,session,snapshotId:meta.snapshotId||'',completedAt:now,updatedAt:now,deleted:false});await load();showToast(`${currentFloor()}F · ${shelf} 已标记完成，导出时会一并提交`)}
 function renderShelves(){const list=$('shelfList');if(!list)return;list.replaceChildren();for(const t of shelves.filter(x=>!x.deleted).sort((a,b)=>b.completedAt.localeCompare(a.completedAt)).slice(0,30)){const d=element('div',{class:'rec'});d.append(element('strong',{},`${t.physicalFloor?t.physicalFloor+'F · ':''}${t.shelf}`),element('p',{class:'mini muted'},`${t.worker} · ${t.session} · ${t.completedAt.slice(0,16).replace('T',' ')}`));d.append(element('button',{class:'tiny',onclick:async()=>{if(!confirm(`撤销 ${t.shelf} 的已完成标记？`))return;await req('shelves','put',{...t,deleted:true,updatedAt:new Date().toISOString()});await load();renderShelves()}},'撤销标记'));list.append(d)}}
 async function importCatalog(file){if(!file)return;try{const data=JSON.parse(await file.text());if(data.format!=='hangcha-stockcount-catalog'||!Array.isArray(data.items))throw Error('库存文件格式不正确，请用电脑工具生成');if(data.items.length>120000)throw Error('库存行数超出安全限制');if(!confirm(`导入 ${data.items.length} 条库存记录？将替换手机当前库存基准，但不删除已盘点数据。`))return;const tx=db.transaction(['catalog','metadata'],'readwrite');tx.objectStore('catalog').clear();data.items.forEach((r,i)=>tx.objectStore('catalog').put({key:i,erp:String(r.erp||''),partNo:String(r.partNo||''),name:String(r.name||''),location:String(r.location||'').trim().toUpperCase(),locations:Array.isArray(r.locations)?r.locations.map(x=>String(x).trim().toUpperCase()):[],bookQty:r.bookQty??null,referenceDimensions:String(r.referenceDimensions||''),referenceWeight:String(r.referenceWeight||'')}));tx.objectStore('metadata').put({key:'catalogName',value:file.name});tx.objectStore('metadata').put({key:'snapshotId',value:data.snapshotId||''});await new Promise((res,rej)=>{tx.oncomplete=res;tx.onerror=()=>rej(tx.error)});await load();showToast('库存基准已缓存在手机中，可离线联想')}catch(e){alert('导入失败：'+e.message)}}
-async function init(){try{db=await openDB()}catch(e){alert('无法打开手机本地数据库（IndexedDB）。请确认不是无痕浏览，并在普通 Safari/Chrome 中重试。错误：'+(e?.message||e));return}try{await load()}catch(e){console.error('StockCount initialization failed:',e);alert('盘库 App 初始化失败（不一定是 IndexedDB 问题），请先备份已有记录，再检查版本或联系管理员。错误：'+(e?.message||e));return}for(const el of document.querySelectorAll('nav button[data-view]'))el.addEventListener('click',()=>go(el.dataset.view));if(typeof initLocationLookup==='function')initLocationLookup(()=>catalog,()=>meta.catalogName);$('start').onclick=startNew;$('undoDelete').onclick=runUndo;initDraftSwipe();document.addEventListener('pointerdown',ev=>{if(openSwipeRecord&&!ev.target.closest('.swipe-record'))revealRecordSwipe(openSwipeRecord,false);if(draftSwipeOpen&&!ev.target.closest('#draftSwipe'))revealDraftSwipe(false)});$('catalogFile').onchange=e=>importCatalog(e.target.files[0]);$('nextBtn').onclick=next;$('finishBtn').onclick=saveDirect;$('completeShelf').onclick=completeShelf;$('skipBtn').onclick=()=>{if(step===STAGE.measure){step=STAGE.qty;renderStep()}else stopLocation()};$('backBtn').onclick=backStep;$('changeFloor').onclick=()=>switchTempEdit('floor');for(const id of ['exportHome','exportHistory','exportSettings'])$(id).onclick=exportRecords;$('persistBtn').onclick=async()=>{if(!navigator.storage?.persist){$('persistStatus').textContent='当前浏览器不支持存储持久化请求';return}const yes=await navigator.storage.persist();$('persistStatus').textContent=yes?'浏览器已允许持久化存储（仍建议备份）':'浏览器未授予持久化，请频繁导出备份'};$('clearRecords').onclick=async()=>{if(!confirm('危险：这将删除本机全部盘点记录。确定已经备份到电脑？'))return;if(prompt('再次输入 DELETE 确认')!=='DELETE')return;const tx=db.transaction(['records','shelves'],'readwrite');tx.objectStore('records').clear();tx.objectStore('shelves').clear();await new Promise((r,j)=>{tx.oncomplete=r;tx.onerror=j});await load();showToast('本机盘点记录已清空')};$('worker').addEventListener('change',()=>safeLocalStorage.setItem('worker',$('worker').value.trim()));$('session').addEventListener('change',()=>safeLocalStorage.setItem('session',$('session').value.trim()));document.addEventListener('focusin',e=>noteInputFocus(e.target));document.addEventListener('keyup',e=>noteInputFocus(e.target));document.addEventListener('selectionchange',()=>noteInputFocus(document.activeElement));document.addEventListener('input',e=>{noteInputFocus(e.target);if($('count').classList.contains('active')){updateLocationView();refreshSaveAction();scheduleDraftSave()}});document.addEventListener('change',()=>{if($('count').classList.contains('active')){refreshSaveAction();scheduleDraftSave()}});document.addEventListener('pagehide',()=>{if(db)persistDraft()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&db)persistDraft()});if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});}
+function persistOnLeave(){if(!db)return;if(wheelMode()&&!savingRecord)flushWheelEditors?.();persistDraft()}
+async function init(){try{db=await openDB()}catch(e){alert('无法打开手机本地数据库（IndexedDB）。请确认不是无痕浏览，并在普通 Safari/Chrome 中重试。错误：'+(e?.message||e));return}try{await load()}catch(e){console.error('StockCount initialization failed:',e);alert('盘库 App 初始化失败（不一定是 IndexedDB 问题），请先备份已有记录，再检查版本或联系管理员。错误：'+(e?.message||e));return}for(const el of document.querySelectorAll('nav button[data-view]'))el.addEventListener('click',()=>go(el.dataset.view));if(typeof initLocationLookup==='function')initLocationLookup(()=>catalog,()=>meta.catalogName);$('start').onclick=startNew;$('undoDelete').onclick=runUndo;initDraftSwipe();document.addEventListener('pointerdown',ev=>{if(openSwipeRecord&&!ev.target.closest('.swipe-record'))revealRecordSwipe(openSwipeRecord,false);if(draftSwipeOpen&&!ev.target.closest('#draftSwipe'))revealDraftSwipe(false)});$('catalogFile').onchange=e=>importCatalog(e.target.files[0]);$('nextBtn').onclick=next;$('finishBtn').onclick=saveDirect;$('completeShelf').onclick=completeShelf;$('skipBtn').onclick=()=>{if(step===STAGE.measure){step=STAGE.qty;renderStep()}else stopLocation()};$('backBtn').onclick=backStep;$('changeFloor').onclick=()=>wheelMode()?openWheelLocation():switchTempEdit('floor');const mode=$('classicEntry');if(mode){mode.checked=!wheelMode();mode.onchange=()=>safeLocalStorage.setItem('stockcountEntryMode',mode.checked?'classic':'wheel')}for(const id of ['exportHome','exportHistory','exportSettings'])$(id).onclick=exportRecords;$('persistBtn').onclick=async()=>{if(!navigator.storage?.persist){$('persistStatus').textContent='当前浏览器不支持存储持久化请求';return}const yes=await navigator.storage.persist();$('persistStatus').textContent=yes?'浏览器已允许持久化存储（仍建议备份）':'浏览器未授予持久化，请频繁导出备份'};$('clearRecords').onclick=async()=>{if(!confirm('危险：这将删除本机全部盘点记录。确定已经备份到电脑？'))return;if(prompt('再次输入 DELETE 确认')!=='DELETE')return;const tx=db.transaction(['records','shelves'],'readwrite');tx.objectStore('records').clear();tx.objectStore('shelves').clear();await new Promise((r,j)=>{tx.oncomplete=r;tx.onerror=j});await load();showToast('本机盘点记录已清空')};$('worker').addEventListener('change',()=>safeLocalStorage.setItem('worker',$('worker').value.trim()));$('session').addEventListener('change',()=>safeLocalStorage.setItem('session',$('session').value.trim()));document.addEventListener('focusin',e=>noteInputFocus(e.target));document.addEventListener('keyup',e=>noteInputFocus(e.target));document.addEventListener('selectionchange',()=>noteInputFocus(document.activeElement));document.addEventListener('input',e=>{noteInputFocus(e.target);if($('count').classList.contains('active')){updateLocationView();refreshSaveAction();scheduleDraftSave()}});document.addEventListener('change',()=>{if($('count').classList.contains('active')){refreshSaveAction();scheduleDraftSave()}});window.addEventListener('pagehide',persistOnLeave);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistOnLeave()});if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});}
 init();

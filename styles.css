@@ -263,3 +263,63 @@ body.undo-visible #toast{bottom:calc(146px + env(safe-area-inset-bottom,0px))}
 .lookup-description { display: block; color: #526a80; font-size: .86rem; margin-top: 3px; }
 .lookup-locations { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 7px; font-size: .84rem; }
 .lookup-location { background: #e6eff9; color: #153f66; font-weight: 750; padding: 4px 8px; border-radius: 7px; }
+
+/* Compact, single-page entry with independent native vertical wheels. */
+.entry-mode { display:flex; align-items:center; gap:9px; margin:0; font-size:15px; }
+.entry-mode input { width:20px; min-height:20px; accent-color:#287dc8; }
+.wheel-entry #count :is(.progress,.progressbar,.pipeline-label,.location-trail) { display:none; }
+.wheel-entry #count .location-card { padding:12px 14px; }
+.wheel-entry #count #locPreview { margin:2px 0 0; }
+.wheel-entry #count .bottom-actions { bottom:calc(68px + env(safe-area-inset-bottom)); }
+.wheel-entry .part-search:not(.keyboard-search) .part-results { max-height:none; overflow:visible; }
+.wheel-entry .part-results[aria-busy=true] { opacity:.5; pointer-events:none; }
+.wheel-location { margin:8px 0 12px; padding:11px 12px; }
+.wheel-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; }
+.count-wheel-field { min-width:0; text-align:center; }
+.count-wheel-label { display:block; font-size:.78rem; font-weight:700; color:#405c75; margin-bottom:5px; }
+.count-wheel-shell {
+  position:relative; border:1px solid #d5e0eb; border-radius:12px; background:#f6f9fc;
+  color:#183e62;
+}
+.count-wheel-shell::before {
+  position:absolute; inset:40px 0; border-top:1px solid #a9c8e3; border-bottom:1px solid #a9c8e3;
+  background:#dcecff; content:''; pointer-events:none;
+}
+.count-wheel {
+  position:relative; height:120px; padding-block:40px; overflow-y:auto; scrollbar-width:none;
+  scroll-snap-type:y mandatory; overscroll-behavior-y:contain; touch-action:pan-y;
+  border-radius:11px;
+}
+.count-wheel::-webkit-scrollbar { display:none; }
+.count-wheel:focus-visible { outline:2px solid #287dc8; outline-offset:2px; }
+.count-wheel-option {
+  display:block; width:100%; min-width:0; height:40px; flex:none; margin:0; padding:0;
+  border:0; border-radius:0; background:transparent; color:#426382;
+  scroll-snap-align:center; font:650 1.05rem system-ui; font-variant-numeric:tabular-nums;
+  cursor:pointer;
+}
+.count-wheel-option.wheel-centered { color:#102f4e; font-weight:850; }
+.wheel-disabled { opacity:.42; }
+.wheel-disabled .count-wheel { overflow:hidden; }
+.wheel-floor { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:8px 0 0; }
+.wheel-floor[hidden] { display:none; }
+.wheel-floor select { width:auto; min-height:40px; padding:6px; }
+.wheel-fine { border-top:1px solid #e1e8f0; margin-top:10px; }
+.wheel-fine summary { cursor:pointer; padding:9px 0 1px; color:#1e527b; font-size:.84rem; font-weight:750; }
+.wheel-fine-fields { display:grid; grid-template-columns:minmax(65px,1fr) 2fr; align-items:start; gap:10px; margin-top:8px; }
+.wheel-fine-fields label { margin:0; }
+.wheel-fine-fields input { margin-top:5px; }
+.wheel-cargo-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin:10px 0; }
+.wheel-cargo-tab {
+  min-width:0; min-height:47px; padding:5px 3px; border:1px solid #d4dfeb; border-radius:11px;
+  background:#fff; color:#183e62; font:inherit; font-size:.76rem; cursor:pointer;
+}
+.wheel-cargo-tab[aria-pressed=true] { border-color:#287dc8; background:#e9f4ff; }
+.wheel-cargo-tab strong,.wheel-cargo-tab small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.wheel-cargo-tab small { margin-top:2px; color:#526a80; }
+.wheel-cargo .step-title { margin-top:12px; }
+.wheel-cargo > .secondary { min-height:42px; font-size:.85rem; }
+.wheel-qty { display:grid; grid-template-columns:minmax(68px,100px) 1fr; gap:12px; align-items:center; }
+.wheel-qty:has(.entry-block) { grid-template-columns:minmax(0,1fr) auto; }
+.wheel-qty .entry-block { margin:0; }
+.wheel-qty .tiny { justify-self:start; min-height:44px; }
