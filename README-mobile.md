@@ -1,4 +1,4 @@
-# Hangcha StockCount v0.4.9 · 离线盘库
+# Hangcha StockCount v0.4.10 · 离线盘库
 
 > 手机盘点 + Windows 电脑汇总。**无需后端服务器**。网站只分发静态程序，不收集库存或盘点数据。
 
@@ -28,11 +28,13 @@ tests/
 1. 先从已有手机 App 的「记录」页面导出盘点 JSON 备份。
 2. 将这个 ZIP **解压后的内容**提交到现有 `hangcha-stockcount` 仓库根目录。`index.html` 必须直接在根目录，不要整体上传 ZIP，也不要外面多一层文件夹。
 3. Settings → Pages：Deploy from a branch → `main` → `/(root)`；Actions 确认 Pages 构建成功。
-4. 手机联网打开 `https://yicxie2024.github.io/hangcha-stockcount/`，确认版本为 `v0.4.9`，并重新测试飞行模式打开、保存、导出。
+4. 手机联网打开 `https://yicxie2024.github.io/hangcha-stockcount/`，确认版本为 `v0.4.10`，并重新测试飞行模式打开、保存、导出。
 
 **重要：** GitHub 仓库是公开的。这个完整仓库包只含程序和虚构演示数据，**不包含《已有备件26年10月28日.xlsx》或真实手机库存 JSON**。请始终在手机上用“导入库存 JSON”加载真实清单。不要把真实员工盘点导出文件、库存基准或业务报告放进公开仓库。
 
 ## 手机端操作（本版变更）
+
+- v0.4.10：箱号可选 01–07。沿用现有盘点草稿、本地记录及 JSON 导出格式。
 
 - 底栏「查库位」可离线搜索已导入的库存基准，支持 ERP、Part No. 和零件描述，边输入边显示候选及其参考库位。关闭查询后继续原来的盘点步骤。结果来自参考 JSON，未提供库位的零件会明确提示。
 

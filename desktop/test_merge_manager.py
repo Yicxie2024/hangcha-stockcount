@@ -61,8 +61,12 @@ class MergeTests(unittest.TestCase):
             p=Path(d)/'merged.json';atomic_json(p,out);self.assertEqual(json.loads(p.read_text()),out)
     def test_location_validation(self):
         for loc,f in [('F0904',1),('G0904',1),('H1404',1),('A1504',1),('A0105',1),
-                      ('A010406',1),('A0104-II',1),('A010401-IV',1)]:
+                      ('A010408',1),('A0104-II',1),('A010401-IV',1)]:
             with self.subTest(loc=loc),self.assertRaises(ValueError):location_tokens(loc,f)
+        for slot in ('05', '06', '07'):
+            self.assertEqual(location_tokens(f'A1402{slot}-II',1),('A','14','02',slot,'II'))
+        with self.assertRaises(ValueError):
+            location_tokens('A140208-II',1)
         self.assertEqual(location_tokens('H130901-III-1-2',3),('H','13','09','01','III','1-2'))
     def test_merge_existing_and_extended_shelves(self):
         before=rec('existing',1,'A1204')

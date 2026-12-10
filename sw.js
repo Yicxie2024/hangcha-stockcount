@@ -1,5 +1,5 @@
-const CACHE='hangcha-stockcount-v0.4.9';
-const STATIC=['./','./index.html','./styles.css?v=0.4.9','./app.js','./app.js?v=0.4.9','./location-lookup.js?v=0.4.9','./manifest.webmanifest','./icon.svg'];
+const CACHE='hangcha-stockcount-v0.4.10';
+const STATIC=['./','./index.html','./styles.css?v=0.4.10','./app.js','./app.js?v=0.4.10','./location-lookup.js?v=0.4.10','./manifest.webmanifest','./icon.svg'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(STATIC)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('hangcha-stockcount-')&&k!==CACHE).map(k=>caches.delete(k)))),self.clients.claim()])));
 self.addEventListener('fetch',e=>{

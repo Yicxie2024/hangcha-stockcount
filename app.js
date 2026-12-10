@@ -1,9 +1,10 @@
-/* Hangcha StockCount Offline v0.4.9 */
+/* Hangcha StockCount Offline v0.4.10 */
 'use strict';
 const DB_NAME='hangcha-stockcount-01'; let db;let catalog=[];let meta={};let records=[];
 const STEPS=['floor','col','row','level','slot','partition','suffix','part','measure','qty','note'];
 const TITLES=['选择物理楼层','选择列','选择货架号','选择高度','选择箱号','选择箱层','输入备注号','选择零件','尺寸 / 重量','实际数量','备注'];
 const STAGE={floor:0,col:1,row:2,level:3,slot:4,partition:5,suffix:6,part:7,measure:8,qty:9,note:10};
+const BOX_NUMBERS=['01','02','03','04','05','06','07'];
 const FIELDS=['col','row','level','slot','partition','suffix'];
 const empty=()=>({floor:0,col:'',row:'',level:'',slot:'',partition:'',suffix:'',partKey:'',erp:'',partNo:'',partName:'',noPartId:false,lengthCm:'',widthCm:'',heightCm:'',weightKg:'',qty:'',mode:'normal',originalLocation:'',note:''});
 let form=empty(),step=0,lastLocation=null,editId=null,workingFloor=0;let shelves=[];let partSearch='', searchTimer=null;
@@ -100,7 +101,7 @@ function checkLocation(x){
  if(x.col&&!/^[A-P]$/.test(String(x.col)))return '货架列必须是A–P';
  if(x.row){const n=Number(x.row),max=maxShelfRow(x.col);if(!x.col||!/^\d{2}$/.test(x.row)||n<1||n>max)return `${x.col||'该'}列的货架号无效（允许01–${pad2(max)}）`}
  if(x.level){const n=Number(x.level);if(!x.row)return '请先填写货架号，再设置高度';if(!validFloor(x.floor)||!/^\d{2}$/.test(x.level)||n<1||n>12||floorFromLevel(x.level)!==Number(x.floor))return `高度 ${x.level} 不属于当前 ${x.floor||'未选'}F`}
- if(x.slot){if(!x.level)return '请先填写高度，再设置箱号';if(!['01','02','03','04','05'].includes(x.slot))return '箱号必须是01–05'}
+ if(x.slot){if(!x.level)return '请先填写高度，再设置箱号';if(!BOX_NUMBERS.includes(x.slot))return '箱号必须是01–07'}
  if(x.partition){if(!x.slot)return '请先填写箱号，再设置箱层';if(!['I','II','III'].includes(x.partition))return '箱层只允许 I、II、III'}
  if(x.suffix&&!x.partition)return '备注号前需要先选择箱层';
  return '';
@@ -552,7 +553,7 @@ function renderStep(){
   }
   if(key==='slot'){
     a.append(blockTitle('选择箱号'));
-    a.append(keyGrid(['01','02','03','04','05'],form.slot,v=>setLocationField('slot',v),true));
+    a.append(keyGrid(BOX_NUMBERS,form.slot,v=>setLocationField('slot',v),true));
     if(tempEdit)a.append(clearAction('清空箱号',()=>clearCurrentLocationField('slot')));
   }
   if(key==='partition'){
@@ -674,7 +675,7 @@ function validStep(){
   if(k==='col'&&!form.col){showToast('请选择货架列');return false}
   if(k==='row'&&form.row&&!validLocation()){showToast('货架号超出该列范围');return false}
   if(k==='level'&&form.level&&!validLocation()){showToast('高度不属于当前物理楼层');return false}
-  if(k==='slot'&&form.slot&&!['01','02','03','04','05'].includes(form.slot)){showToast('箱号只允许01–05');return false}
+  if(k==='slot'&&form.slot&&!BOX_NUMBERS.includes(form.slot)){showToast('箱号只允许01–07');return false}
   if(k==='partition'&&form.partition&&!['I','II','III'].includes(form.partition)){showToast('箱层只允许 I、II、III');return false}
   if(k==='part'&&!hasPartId(form)&&!unidentified(form)){showToast('请选择或输入 ERP No. / Part No.，或选择无编号');return false}
   if(k==='measure'&&!validMeasurements())return false;

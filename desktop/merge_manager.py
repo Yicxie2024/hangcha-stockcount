@@ -36,7 +36,7 @@ def location_tokens(location,floor):
     if type(floor) is not int or floor not in (1,2,3): raise ValueError('楼层须为1、2或3')
     if row and not 1<=int(row)<= (8 if col in 'FG' else 13 if col=='H' else 14): raise ValueError(f'货架号无效：{s}')
     if level and (not 1<=int(level)<=12 or (int(level)-1)//4+1!=floor): raise ValueError(f'高度不属于 {floor}F：{s}')
-    if slot and not 1<=int(slot)<=5: raise ValueError(f'箱号无效：{s}')
+    if slot and not 1<=int(slot)<=7: raise ValueError(f'箱号无效：{s}')
     return tuple(x for x in (col,row,level,slot,partition,suffix) if x is not None)
 
 def identity(r): return (norm(r.get('erp')),norm(r.get('partNo')))
