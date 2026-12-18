@@ -1,4 +1,4 @@
-/* Hangcha StockCount Offline v0.4.11 */
+/* Hangcha StockCount Offline v0.4.12 */
 'use strict';
 const wheelMode=()=>typeof usesWheelPicker==='function'&&usesWheelPicker();
 const DB_NAME='hangcha-stockcount-01'; let db;let catalog=[];let meta={};let records=[];
@@ -347,27 +347,6 @@ function pad2(s){const n=String(s).trim();return /^\d{1,2}$/.test(n)?n.padStart(
 function canonical(x){const base=(x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'');return base+(x.partition?'-'+x.partition:'')+(x.suffix?'-'+x.suffix:'')}
 function prefix(x){return (x.col||'')+(x.row||'')+(x.level||'')+(x.slot||'')}
 function validLocation(){if(!validFloor(form.floor)||!form.col)return false;if(form.row){const r=Number(form.row);if(r<1||r>maxShelfRow(form.col))return false;}if(form.level&&(Number(form.level)<1||Number(form.level)>12||floorFromLevel(form.level)!==Number(form.floor)))return false;return true}
-function candidateRows(){
- const query=canonical(form).toUpperCase();if(!query)return {rows:[],exact:0,descendants:0};
- const base=prefix(form).toUpperCase();
- const ranked=[];
- for(const c of catalog){
-   const locs=c.locations?.length?c.locations:[c.location];
-   let rank=0;
-   for(const raw of locs){
-     const loc=String(raw||'').toUpperCase().trim();
-     if(loc===query){rank=2;break}
-     // A prefix may only match at a component boundary, not across a numeric field.
-     if(query===base && !form.partition && !form.suffix){
-       if(loc.startsWith(base) && (loc.length===base.length || (base.length===1? /^\d/.test(loc.slice(1)) : (base.length===3?/^\d/.test(loc.slice(3)):base.length===5? /^\d|-/.test(loc.slice(5)): loc[base.length]==='-')))) rank=Math.max(rank,1);
-     }else if(loc.startsWith(query+'-')) rank=Math.max(rank,1);
-   }
-   if(rank)ranked.push({c,rank});
- }
- ranked.sort((a,b)=>b.rank-a.rank);
- return {rows:ranked.slice(0,80).map(x=>({...x.c,_matchRank:x.rank})),exact:ranked.filter(x=>x.rank===2).length,descendants:ranked.filter(x=>x.rank===1).length,more:ranked.length>80};
-}
-function uniqueParts(rows){let d=new Map();for(const r of rows){const k=r.erp+'|'+r.partNo;if(!d.has(k))d.set(k,r)}return [...d.values()]}
 function element(tag,props={},text){const e=document.createElement(tag);for(const[k,v]of Object.entries(props)){if(k==='class')e.className=v;else if(k==='onclick')e.addEventListener('click',v);else e.setAttribute(k,v)}if(text!==undefined)e.textContent=text;return e}
 function blockTitle(name,hint=''){const d=element('div');d.append(element('h2',{class:'step-title'},name));if(hint)d.append(element('p',{class:'step-hint'},hint));return d}
 function keyGrid(values,selected,fn,three=false){const d=element('div',{class:'keys'+(three?' three':'')});for(const s of values){const b=element('button',{class:'key'+(s===selected?' selected':''),type:'button',onclick:()=>{fn(s);if(tempEdit){exitTempEdit(true);return}if(step>=STAGE.col&&step<=STAGE.partition)step++;renderStep()}},s);d.append(b)}return d}
@@ -386,18 +365,19 @@ function clearCurrentLocationField(field){
 }
 function selection(label,detail,selected,fn){const e=element('div',{class:'choice'+(selected?' selected':''),onclick:fn});const circle=element('span',{},selected?'◉':'◯');circle.style.color=selected?'#2777b2':'#8a99a5';const txt=element('div');txt.append(element('b',{},label));if(detail)txt.append(element('small',{},detail));e.append(circle,txt);return e}
 function normalizeCode(v){return String(v??'').toUpperCase().replace(/[^A-Z0-9]/g,'')}
-function locationRank(c){
- const query=canonical(form).toUpperCase();if(!query)return 0;
- const base=prefix(form).toUpperCase();let rank=0;
- for(const raw of (c.locations?.length?c.locations:[c.location])){
+function locationMatch(c,query,base){
+ let child='';
+ for(const raw of catalogLocations(c)){
   const loc=String(raw||'').toUpperCase().trim();
-  if(loc===query)return 2;
-  if(query===base&&!form.partition&&!form.suffix){
-   if(loc.startsWith(base)&&(loc.length===base.length||(base.length===1?/^\d/.test(loc.slice(1)):base.length===3?/^\d/.test(loc.slice(3)):base.length===5?/^\d|-/.test(loc.slice(5)):loc[base.length]==='-')))rank=1;
-  }else if(loc.startsWith(query+'-'))rank=1;
+  if(loc===query)return {rank:2,location:loc};
+  if(child||!query||!loc.startsWith(query))continue;
+  // Match a deeper position only on a location component boundary.
+  const boundary=query===base&&base.length<5 ? /^[0-9]/ : query===base&&base.length===5 ? /^[0-9-]/ : /^-/;
+  if(boundary.test(loc.slice(query.length)))child=loc;
  }
- return rank;
+ return {rank:child ? 1 : 0,location:child};
 }
+function locationRank(c){return locationMatch(c,canonical(form).toUpperCase(),prefix(form).toUpperCase()).rank}
 function selectPart(c){
  const changed=form.partKey!==(c.erp+'|'+c.partNo);
  form.partKey=c.erp+'|'+c.partNo;form.erp=c.erp||'';form.partNo=c.partNo||'';form.partName=c.name||'';form.noPartId=false;
@@ -416,38 +396,46 @@ function renderPartResults(host,count){
  host.replaceChildren();
  host.scrollTop=0;
  count.textContent='';
- const q=normalizeCode(partSearch);
- if(partSearch.trim()&&q.length<2){host.append(element('p',{class:'mini muted'},'至少输入2个有效字母或数字开始全库搜索。'));return}
- let candidates=[];let total=0;
- if(q){
-  for(const c of catalog){
-   const erp=c._erpSearch||(c._erpSearch=normalizeCode(c.erp));
-   const pn=c._partSearch||(c._partSearch=normalizeCode(c.partNo));
-   if(erp.includes(q)||pn.includes(q)){
-    const locRank=locationRank(c);
-    const matchRank=(erp===q||pn===q)?3:(erp.startsWith(q)||pn.startsWith(q))?2:1;
-    candidates.push({c,locRank,matchRank});total++;
-   }
-  }
-  candidates.sort((a,b)=>b.locRank-a.locRank||b.matchRank-a.matchRank||(a.c.erp||a.c.partNo).localeCompare(b.c.erp||b.c.partNo));
- }else{
-  const matches=candidateRows();
-  candidates=uniqueParts(matches.rows).map(c=>({c,locRank:c._matchRank||locationRank(c),matchRank:0}));
-  total=matches.exact+matches.descendants;
+ const query=catalogQuery(partSearch);
+ if(query.text&&!query.ready){host.append(element('p',{class:'mini muted'},'输入至少两个字符搜索。'));return}
+ const current=canonical(form).toUpperCase(),base=prefix(form).toUpperCase();
+ const candidates=[];
+ let exact=0;
+ for(const c of catalog){
+  if(!c.erp&&!c.partNo)continue;
+  const matchRank=query.text ? catalogSearchRank(catalogFieldsForRow(c),query) : 0;
+  if(query.text&&!matchRank)continue;
+  const match=locationMatch(c,current,base);
+  if(!query.text&&!match.rank)continue;
+  if(matchRank>=5)exact=Math.max(exact,matchRank);
+  candidates.push({c,match,matchRank});
  }
- const seen=new Set(),unique=[];
- for(const hit of candidates){const c=hit.c,key=(c.erp||'')+'|'+(c.partNo||'');if(seen.has(key))continue;seen.add(key);unique.push(hit);if(unique.length>=20)break}
- count.textContent=q?`匹配 ${total} 条 · 显示 ${unique.length} 种`:`本库位候选 ${total} 条`;
- for(const {c,locRank} of unique){
-  const match=locRank===2?'✓ 当前位置精确匹配':locRank===1?'△ 更细库位候选':'其他 ERP 登记库位';
+ candidates.sort((a,b)=>b.matchRank-a.matchRank||b.match.rank-a.match.rank);
+ const unique=new Map();
+ for(const hit of candidates){
+  if(exact&&hit.matchRank<exact)break;
+  const {c}=hit,key=JSON.stringify([catalogSearchText(c.erp),catalogSearchText(c.partNo)]);
+  if(!unique.has(key))unique.set(key,hit);
+ }
+ const shown=[...unique.values()].slice(0,20);
+ count.textContent=(query.text?`匹配 ${unique.size} 种`:`本库位候选 ${unique.size} 种`)
+                  +(unique.size>shown.length?` · 显示前 ${shown.length} 种`:'');
+ for(const {c,match,matchRank} of shown){
+  const locs=catalogLocations(c);
+  const where=match.location||locs[0]||c.referenceLocationNote||'库位未知';
+  const locationText=locs.length>1?`${where} · 共 ${locs.length} 处`:where;
+  const locationStatus=match.rank===2?'✓ 当前库位':match.rank===1?'△ 更细库位':'';
   const qty=c.bookQty;
   const known=(typeof qty==='number'||typeof qty==='string'&&qty.trim()!=='')&&Number.isFinite(Number(qty));
-  const reference=wheelMode()?` · 原库存（基准）${known?qty:'未知'}`:'';
-  const item=selection(c.partNo||'（Part No. 未登记）',`ERP: ${c.erp||'—'} · ${c.name||''} · ${match} · ${c.location||'库位未知'}${reference}`,form.partKey===(c.erp+'|'+c.partNo),()=>selectPart(c));
+  const reference=wheelMode()?`原库存（基准）${known?qty:'未知'}`:'';
+  const note=matchRank===1?`备注 · ${c.referenceNote}`:'';
+  const legacy=(c.legacyCodes||[]).find(code=>catalogSearchText(code)===query.text);
+  const detail=[`ERP: ${c.erp||'—'}`,c.name,legacy&&`旧编码 ${legacy}`,locationStatus,locationText,reference,note].filter(Boolean).join(' · ');
+  const item=selection(c.partNo||'（Part No. 未登记）',detail,form.partKey===(c.erp+'|'+c.partNo),()=>selectPart(c));
   item.setAttribute('role','button');item.setAttribute('tabindex','0');item.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectPart(c)}});
   host.append(item);
  }
- if(!unique.length)host.append(element('p',{class:'mini muted'},q?'没有匹配结果。可在下方手动输入编号，并保留当前实际库位。':'此库位没有匹配零件，可以搜索编号。'));
+ if(!shown.length)host.append(element('p',{class:'mini muted'},query.text?'没有匹配结果，可在下方手填编号。':'此库位没有匹配零件，可以搜索编号。'));
 }
 function bindPartSearchViewport(panel,search,done){
  const viewport=window.visualViewport;
@@ -609,8 +597,8 @@ function renderCargoFields(a,key){
   const unknown=element('button',{type:'button',class:'secondary',onclick:selectUnidentified},unidentified(form)?'✓ 已选：无零件号 / ERP（备注必填）':'无零件号 / ERP（备注必填）');
   a.append(unknown);
   const wrap=element('div',{class:'part-search'});
-  const label=element('label',{for:'partQuery'},'Part No. / ERP 搜索');
-  const search=element('input',{id:'partQuery',type:'search',placeholder:'例如 920268 / ABS200 / 110025',autocapitalize:'off',autocomplete:'off',inputmode:'search'});
+  const label=element('label',{for:'partQuery'},'搜索零件');
+  const search=element('input',{id:'partQuery',type:'search',placeholder:'ERP、Part No.、旧编码或备注',autocapitalize:'off',autocomplete:'off',inputmode:'search'});
   const done=element('button',{type:'button',class:'tiny part-search-done'},'完成输入');
   search.value=partSearch;search.dataset.draftField='search';
   const results=element('div',{id:'partResults',class:'part-results',role:'region','aria-label':'零件候选'});
@@ -634,13 +622,15 @@ function renderCargoFields(a,key){
     else results.scrollBy(0,Math.max(52,results.clientHeight-24));
   });
   results.addEventListener('scroll',updateScrollHint,{passive:true});
-  search.addEventListener('input',()=>{
+  function updateSearch(){
     partSearch=search.value;
     clearSelectedPart();
     clearTimeout(searchTimer);
     searchTimer=setTimeout(refreshResults,wheelMode()?180:130);
-  });
-  search.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
+  }
+  search.addEventListener('input',e=>{if(!e.isComposing)updateSearch()});
+  search.addEventListener('compositionend',updateSearch);
+  search.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault()});
   const searchHeader=element('div',{class:'part-search-header'});
   searchHeader.append(label,done);resultBar.append(count,more);
   wrap.append(searchHeader,search,resultBar,results);a.append(wrap);
@@ -962,7 +952,37 @@ async function exportRecords(){const raw=await all('records');const finished=awa
 function currentShelf(){const c=form.col||'';const r=form.row||'';return c&&r?c+r:''}
 async function completeShelf(){const shelf=currentShelf();if(!shelf){showToast('请先选择列和货架号');return}const worker=$('worker').value.trim();const session=$('session').value.trim();if(!worker){showToast('请先填写盘点人');return}if(!confirm(`确认 ${currentFloor()}F · ${shelf} 的盘点已完成？\n这只是完成标记，不代表所有货物数量正确，也不阻止后续补盘。`))return;const id=crypto.randomUUID(),now=new Date().toISOString();await req('shelves','put',{id,shelf,physicalFloor:currentFloor(),worker,session,snapshotId:meta.snapshotId||'',completedAt:now,updatedAt:now,deleted:false});await load();showToast(`${currentFloor()}F · ${shelf} 已标记完成，导出时会一并提交`)}
 function renderShelves(){const list=$('shelfList');if(!list)return;list.replaceChildren();for(const t of shelves.filter(x=>!x.deleted).sort((a,b)=>b.completedAt.localeCompare(a.completedAt)).slice(0,30)){const d=element('div',{class:'rec'});d.append(element('strong',{},`${t.physicalFloor?t.physicalFloor+'F · ':''}${t.shelf}`),element('p',{class:'mini muted'},`${t.worker} · ${t.session} · ${t.completedAt.slice(0,16).replace('T',' ')}`));d.append(element('button',{class:'tiny',onclick:async()=>{if(!confirm(`撤销 ${t.shelf} 的已完成标记？`))return;await req('shelves','put',{...t,deleted:true,updatedAt:new Date().toISOString()});await load();renderShelves()}},'撤销标记'));list.append(d)}}
-async function importCatalog(file){if(!file)return;try{const data=JSON.parse(await file.text());if(data.format!=='hangcha-stockcount-catalog'||!Array.isArray(data.items))throw Error('库存文件格式不正确，请用电脑工具生成');if(data.items.length>120000)throw Error('库存行数超出安全限制');if(!confirm(`导入 ${data.items.length} 条库存记录？将替换手机当前库存基准，但不删除已盘点数据。`))return;const tx=db.transaction(['catalog','metadata'],'readwrite');tx.objectStore('catalog').clear();data.items.forEach((r,i)=>tx.objectStore('catalog').put({key:i,erp:String(r.erp||''),partNo:String(r.partNo||''),name:String(r.name||''),location:String(r.location||'').trim().toUpperCase(),locations:Array.isArray(r.locations)?r.locations.map(x=>String(x).trim().toUpperCase()):[],bookQty:r.bookQty??null,referenceDimensions:String(r.referenceDimensions||''),referenceWeight:String(r.referenceWeight||'')}));tx.objectStore('metadata').put({key:'catalogName',value:file.name});tx.objectStore('metadata').put({key:'snapshotId',value:data.snapshotId||''});await new Promise((res,rej)=>{tx.oncomplete=res;tx.onerror=()=>rej(tx.error)});await load();showToast('库存基准已缓存在手机中，可离线联想')}catch(e){alert('导入失败：'+e.message)}}
+function referenceCodes(values){
+ return Array.isArray(values)?values.filter(value=>typeof value==='string').map(catalogSearchText).filter(Boolean):[];
+}
+async function importCatalog(file){
+ if(!file)return;
+ try{
+  const data=JSON.parse(await file.text());
+  if(data.format!=='hangcha-stockcount-catalog'||!Array.isArray(data.items))throw Error('库存文件格式不正确，请用电脑工具生成');
+  if(data.items.length>120000)throw Error('库存行数超出安全限制');
+  if(!confirm(`导入 ${data.items.length} 条参考记录？将替换本机参考，保留盘点记录。`))return;
+  const rows=data.items.map((row,key)=>({
+   key,erp:String(row.erp||''),partNo:String(row.partNo||''),
+   name:typeof row.nameCn==='string'?row.nameCn:String(row.name||''),
+   location:catalogSearchText(row.location),locations:referenceCodes(row.locations),
+   legacyCodes:referenceCodes(row.legacyCodes),
+   referenceNote:String(row.referenceNote||''),
+   referenceLocationNote:String(row.referenceLocationNote||''),
+   bookQty:row.bookQty??null,referenceDimensions:String(row.referenceDimensions||''),
+   referenceWeight:String(row.referenceWeight||''),
+  }));
+  const tx=db.transaction(['catalog','metadata'],'readwrite');
+  const store=tx.objectStore('catalog');
+  store.clear();
+  for(const row of rows)store.put(row);
+  tx.objectStore('metadata').put({key:'catalogName',value:file.name});
+  tx.objectStore('metadata').put({key:'snapshotId',value:data.snapshotId||''});
+  await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)});
+  await load();
+  showToast('库存基准已缓存在手机中，可离线联想');
+ }catch(e){alert('导入失败：'+e.message)}
+}
 // Reloading the home screen before resuming must not replace the saved draft.
 function persistOnLeave(){if(!db||!countStarted)return;if(wheelMode()&&!savingRecord)flushWheelEditors?.();persistDraft()}
 async function init(){try{db=await openDB()}catch(e){alert('无法打开手机本地数据库（IndexedDB）。请确认不是无痕浏览，并在普通 Safari/Chrome 中重试。错误：'+(e?.message||e));return}try{await load()}catch(e){console.error('StockCount initialization failed:',e);alert('盘库 App 初始化失败（不一定是 IndexedDB 问题），请先备份已有记录，再检查版本或联系管理员。错误：'+(e?.message||e));return}for(const el of document.querySelectorAll('nav button[data-view]'))el.addEventListener('click',()=>{if(el.dataset.view==='count'&&!countStarted)startNew();else go(el.dataset.view)});if(typeof initLocationLookup==='function')initLocationLookup(()=>catalog,()=>meta.catalogName);$('start').onclick=startNew;$('undoDelete').onclick=runUndo;initDraftSwipe();document.addEventListener('pointerdown',ev=>{if(openSwipeRecord&&!ev.target.closest('.swipe-record'))revealRecordSwipe(openSwipeRecord,false);if(draftSwipeOpen&&!ev.target.closest('#draftSwipe'))revealDraftSwipe(false)});$('catalogFile').onchange=e=>importCatalog(e.target.files[0]);$('nextBtn').onclick=next;$('finishBtn').onclick=saveDirect;$('completeShelf').onclick=completeShelf;$('skipBtn').onclick=()=>{if(step===STAGE.measure){step=STAGE.qty;renderStep()}else stopLocation()};$('backBtn').onclick=backStep;$('changeFloor').onclick=()=>wheelMode()?openWheelLocation():switchTempEdit('floor');const mode=$('classicEntry');if(mode){mode.checked=!wheelMode();mode.onchange=()=>safeLocalStorage.setItem('stockcountEntryMode',mode.checked?'classic':'wheel')}for(const id of ['exportHome','exportHistory','exportSettings'])$(id).onclick=exportRecords;$('persistBtn').onclick=async()=>{if(!navigator.storage?.persist){$('persistStatus').textContent='当前浏览器不支持存储持久化请求';return}const yes=await navigator.storage.persist();$('persistStatus').textContent=yes?'浏览器已允许持久化存储（仍建议备份）':'浏览器未授予持久化，请频繁导出备份'};$('clearRecords').onclick=async()=>{if(!confirm('危险：这将删除本机全部盘点记录。确定已经备份到电脑？'))return;if(prompt('再次输入 DELETE 确认')!=='DELETE')return;const tx=db.transaction(['records','shelves'],'readwrite');tx.objectStore('records').clear();tx.objectStore('shelves').clear();await new Promise((r,j)=>{tx.oncomplete=r;tx.onerror=j});await load();showToast('本机盘点记录已清空')};$('worker').addEventListener('change',()=>safeLocalStorage.setItem('worker',$('worker').value.trim()));$('session').addEventListener('change',()=>safeLocalStorage.setItem('session',$('session').value.trim()));document.addEventListener('focusin',e=>noteInputFocus(e.target));document.addEventListener('keyup',e=>noteInputFocus(e.target));document.addEventListener('selectionchange',()=>noteInputFocus(document.activeElement));document.addEventListener('input',e=>{noteInputFocus(e.target);if($('count').classList.contains('active')){updateLocationView();refreshSaveAction();scheduleDraftSave()}});document.addEventListener('change',()=>{if($('count').classList.contains('active')){refreshSaveAction();scheduleDraftSave()}});window.addEventListener('pagehide',persistOnLeave);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistOnLeave()});if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});}

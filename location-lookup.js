@@ -1,6 +1,48 @@
 /* Read-only search over the already-loaded reference catalog. */
 'use strict';
 
+const catalogSearchKeys = new WeakMap();
+const catalogSearchText = value => String(value ?? '').normalize('NFKC').trim().toUpperCase();
+const catalogSearchCode = value => value.replace(/[^A-Z0-9]/g, '');
+
+function catalogQuery(value) {
+  const text = catalogSearchText(value);
+  const code = /^[\x20-\x7e]+$/.test(text) ? catalogSearchCode(text) : '';
+  return {text, code, words:text.split(/\s+/), ready:(code || text.replace(/\s/g, '')).length >= 2};
+}
+
+function catalogSearchFields(identifiers, names, notes) {
+  const ids = identifiers.map(catalogSearchText).filter(Boolean);
+  return {
+    ids, codes:ids.map(catalogSearchCode).filter(Boolean),
+    description:catalogSearchText(names.join(' ')),
+    remarks:catalogSearchText(notes.join(' ')),
+  };
+}
+
+function catalogFieldsForRow(row) {
+  if (!catalogSearchKeys.has(row)) {
+    catalogSearchKeys.set(row, catalogSearchFields(
+      [row.erp, row.partNo, ...(row.legacyCodes || [])], [row.name], [row.referenceNote]
+    ));
+  }
+  return catalogSearchKeys.get(row);
+}
+
+function catalogSearchRank(fields, query) {
+  if (fields.ids.includes(query.text)) return 6;
+  if (query.code && fields.codes.includes(query.code)) return 5;
+  if (query.code && fields.codes.some(code => code.startsWith(query.code))) return 4;
+  if (query.code && fields.codes.some(code => code.includes(query.code))) return 3;
+  if (query.words.every(word => fields.description.includes(word))) return 2;
+  if (query.words.every(word => fields.remarks.includes(word))) return 1;
+  return 0;
+}
+
+function catalogLocations(row) {
+  return row.locations?.length ? row.locations : String(row.location || '').split('/').filter(Boolean);
+}
+
 function initLocationLookup(getCatalog, getCatalogName) {
   const dialog = document.getElementById('locationLookup');
   const input = document.getElementById('lookupQuery');
@@ -12,8 +54,6 @@ function initLocationLookup(getCatalog, getCatalogName) {
   const limit = 30;
   let indexedCatalog, index = [], selected = null, timer;
 
-  const normalized = value => String(value ?? '').normalize('NFKC').trim().toUpperCase();
-  const code = value => normalized(value).replace(/[^A-Z0-9]/g, '');
   function getIndex() {
     const source = getCatalog();
     if (source === indexedCatalog) return index;
@@ -23,28 +63,23 @@ function initLocationLookup(getCatalog, getCatalogName) {
       const erp = String(row.erp ?? '').trim(), part = String(row.partNo ?? '').trim();
       const name = String(row.name ?? '').trim();
       if (!erp && !part && !name) continue;
-      const key = erp || part ? JSON.stringify([normalized(erp), normalized(part)]) : i;
+      const key = erp || part ? JSON.stringify([catalogSearchText(erp), catalogSearchText(part)]) : i;
       if (!groups.has(key)) {
-        groups.set(key, {erp, part, codes:[code(erp),code(part)], names:new Set(), locations:new Set()});
+        groups.set(key, {erp, part, legacyCodes:new Set(), names:new Set(), notes:new Set(),
+                         locations:new Set(), locationNotes:new Set()});
       }
       const item = groups.get(key);
       if (name) item.names.add(name);
-      for (const location of [row.location, ...(row.locations || [])]) {
-        for (const value of normalized(location).split('/').map(s => s.trim()).filter(Boolean)) {
-          item.locations.add(value);
-        }
-      }
+      if (row.referenceNote) item.notes.add(row.referenceNote);
+      if (row.referenceLocationNote) item.locationNotes.add(row.referenceLocationNote);
+      for (const alias of row.legacyCodes || []) item.legacyCodes.add(alias);
+      const locationValues = [...catalogLocations(row), ...String(row.location || '').split('/')];
+      for (const location of locationValues.map(catalogSearchText).filter(Boolean)) item.locations.add(location);
     }
-    index = [...groups.values()].map(item => ({...item, description:normalized([...item.names].join(' '))}));
+    index = [...groups.values()].map(item => ({...item, search:catalogSearchFields(
+      [item.erp, item.part, ...item.legacyCodes], [...item.names], [...item.notes]
+    )}));
     return index;
-  }
-
-  function rank(item, words, codeQuery) {
-    if (codeQuery && item.codes.includes(codeQuery)) return 4;
-    if (codeQuery && item.codes.some(value => value.startsWith(codeQuery))) return 3;
-    if (codeQuery && item.codes.some(value => value.includes(codeQuery))) return 2;
-    if (words.every(word => item.description.includes(word))) return 1;
-    return 0;
   }
 
   function card(item, isDetail) {
@@ -71,13 +106,26 @@ function initLocationLookup(getCatalog, getCatalogName) {
     }
     const locations = document.createElement('span');
     locations.className = 'lookup-locations';
-    for (const value of item.locations.size ? [...item.locations].sort() : ['参考基准未登记库位']) {
+    const values = [...item.locations].sort();
+    if (!isDetail && values.length > 3) values.splice(3, values.length, `另有 ${values.length - 3} 处`);
+    if (!values.length) values.push(item.locationNotes.size ? [...item.locationNotes][0] : '参考基准未登记库位');
+    for (const value of values) {
       const chip = document.createElement('span');
       chip.className = item.locations.size ? 'lookup-location' : 'muted';
       chip.textContent = value;
       locations.append(chip);
     }
     body.append(locations);
+    if (isDetail) {
+      for (const [label, values] of [['旧编码',item.legacyCodes],['库存备注',item.notes],
+                                      ['原表库位写法',item.locationNotes]]) {
+        if (!values.size) continue;
+        const detail = document.createElement('span');
+        detail.className = 'lookup-description';
+        detail.textContent = `${label} · ${[...values].join(' / ')}`;
+        body.append(detail);
+      }
+    }
     entry.append(body);
     return entry;
   }
@@ -91,32 +139,29 @@ function initLocationLookup(getCatalog, getCatalogName) {
       results.append(card(selected, true));
       return;
     }
-    const query = normalized(input.value);
-    clear.disabled = !query;
+    const query = catalogQuery(input.value);
+    clear.disabled = !query.text;
     if (!getCatalog().length) {
       status.textContent = '本机暂无库存基准。可在首页导入库存 JSON。';
       return;
     }
-    if (!query) {
-      status.textContent = '输入 ERP、Part No. 或零件描述。';
+    if (!query.ready) {
+      status.textContent = '输入至少两字的 ERP、Part No.、旧编码、描述或库存备注。';
       return;
     }
-    const codeQuery = code(query);
-    const words = query.split(/\s+/);
-    const matches = [[], [], [], []];
-    let total = 0;
+    const matches = Array.from({length:6}, () => []);
     for (const item of getIndex()) {
-      const score = rank(item, words, codeQuery);
-      if (!score) continue;
-      total++;
-      if (matches[score-1].length < limit) matches[score-1].push(item);
+      const score = catalogSearchRank(item.search, query);
+      if (score) matches[score-1].push(item);
     }
+    const best = matches[5].length ? matches[5] : matches[4].length ? matches[4] : matches.reverse().flat();
+    const total = best.length;
     if (!total) {
       status.textContent = '库存基准中没有匹配项。';
       return;
     }
     status.textContent = total > limit ? `匹配 ${total} 项，显示前 ${limit} 项。请继续输入缩小范围。` : `匹配 ${total} 项`;
-    results.append(...matches.reverse().flat().slice(0,limit).map(item => card(item, false)));
+    results.append(...best.slice(0,limit).map(item => card(item, false)));
   }
 
   function updateViewport() {
