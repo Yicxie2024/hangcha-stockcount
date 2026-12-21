@@ -9,6 +9,11 @@
 .part-results-more[hidden]{display:none}
 .part-results{margin:0 0 8px;max-height:49vh;overflow:auto;overscroll-behavior:contain}
 .part-results .choice{margin:8px 0;min-height:70px;align-items:center}
+.part-candidate-group > h3 { margin:8px 0; color:#405c75; font-size:.86rem; overflow-wrap:anywhere; }
+.part-candidate-group + .part-candidate-group { margin-top:16px; }
+.part-group-more { width:100%; min-height:44px; margin:4px 0; }
+.part-group-more[hidden] { display:none; }
+#count .part-results .choice small { overflow-wrap:anywhere; }
 .part-search-done{display:none}
 html.part-search-open,html.part-search-open body{overflow:hidden;overscroll-behavior:none}
 .part-search-open #count .bottom-actions,.part-search-open nav{visibility:hidden}
@@ -319,10 +324,6 @@ body.undo-visible #toast{bottom:calc(146px + env(safe-area-inset-bottom,0px))}
 .wheel-cargo-tab small { margin-top:2px; color:#526a80; }
 .wheel-cargo .step-title { margin-top:12px; }
 .wheel-cargo > .secondary { min-height:42px; font-size:.85rem; }
-.wheel-qty { display:grid; grid-template-columns:minmax(68px,100px) 1fr; gap:12px; align-items:center; }
-.wheel-qty:has(.entry-block) { grid-template-columns:minmax(0,1fr) auto; }
-.wheel-qty .entry-block { margin:0; }
-.wheel-qty .tiny { justify-self:start; min-height:44px; }
 
 .part-search .part-search-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .part-search .part-search-header label { margin: 0 auto 0 0; }

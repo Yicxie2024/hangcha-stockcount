@@ -82,43 +82,13 @@ const CARGO_PANELS=[['零件','part'],['尺寸 / 重量','measure'],['数量','q
 let flushWheelEditors=null;
 let wheelReturnStage=null;
 
-function renderWheelQuantity(host){
- host.append(blockTitle('实际数量','0 表示已检查但无货；小数可以手动输入。'));
- const box=element('div',{class:'wheel-qty'});
- host.append(box);
- const values=['',...Array.from({length:11},(_,i)=>String(i)),'manual'];
- let control;
- let manual=form.qty!==''&&!values.slice(0,-1).includes(String(form.qty));
- function mount(){
-  box.replaceChildren();
-  control=null;
-  if(manual){
-   box.append(entry(form.qty,'输入实际数量，例如 12.5',v=>{form.qty=v},'text','qty'));
-   box.append(element('button',{class:'tiny',type:'button',onclick:()=>{manual=false;mount()}},'用转轮'));
-   return;
-  }
-  control=countWheel('实际数量',value=>{
-   if(value==='manual'){
-    form.qty='';manual=true;mount();
-   }else form.qty=value;
-   refreshSaveAction();scheduleDraftSave();
-  });
-  box.append(control.wrap,element('button',{class:'tiny',type:'button',onclick:()=>{
-   control.settle();manual=true;mount();box.querySelector('input')?.focus();
-  }},'手动输入'));
-  control.sync(values,String(form.qty),true,v=>v==='manual'?'手输':v||'—');
- }
- mount();
- return ()=>control?.settle();
-}
-
 function renderWheelWorkspace(host){
  const editingLocation=step<=STAGE.suffix;
  const cargo=editingLocation?STAGE.part:step;
  $('stepName').textContent=editingLocation?'库位':'货物';
  $('changeFloor').textContent='编辑库位';
  $('changeFloor').style.display=editingLocation?'none':'';
- let refreshCandidates,lookupTimer,settleQuantity;
+ let refreshCandidates,lookupTimer;
  const controls=[];
  const update=()=>{
   updateLocationView();refreshSaveAction();scheduleDraftSave();
@@ -170,7 +140,6 @@ function renderWheelWorkspace(host){
  }
  flushWheelEditors=()=>{
   for(const control of controls)control.settle();
-  settleQuantity?.();
  };
  const tabs=element('div',{class:'wheel-cargo-tabs','aria-label':'货物信息'});
  for(const [label,key] of CARGO_PANELS){
@@ -182,14 +151,14 @@ function renderWheelWorkspace(host){
  host.append(tabs);
  const panel=element('section',{class:'wheel-cargo','aria-label':TITLES[cargo]});
  host.append(panel);
- if(cargo===STAGE.qty)settleQuantity=renderWheelQuantity(panel);
- else refreshCandidates=renderCargoFields(panel,STEPS[cargo]);
+ refreshCandidates=renderCargoFields(panel,STEPS[cargo]);
 }
 
 function openWheelCargo(target){
  flushWheelEditors?.();
  wheelReturnStage=null;
  step=target;renderStep();window.scrollTo({top:0,behavior:'instant'});
+ focusQuantityInput();
 }
 
 function openWheelLocation(){
