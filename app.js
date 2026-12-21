@@ -1,4 +1,4 @@
-/* Hangcha StockCount Offline v0.4.24 */
+/* Hangcha StockCount Offline v0.4.25 */
 'use strict';
 const wheelMode=()=>typeof usesWheelPicker==='function'&&usesWheelPicker();
 const DB_NAME='hangcha-stockcount-01'; let db;let catalog=[];let meta={};let records=[];

@@ -1,4 +1,4 @@
-/* Personal progress, derived from the existing shelf completion markers. */
+/* Personal progress, derived from saved counts and shelf completion markers. */
 'use strict';
 
 const countScopeFloors = [1,2,3];
@@ -18,12 +18,18 @@ function parseCountScope(value){
  return {shelves:[...shelves].sort()};
 }
 
-function getCountScopeProgress(shelfNames,markers,worker,session){
+function getCountScopeProgress(shelfNames,markers,rows,worker,session){
  const completed=new Set();
  for(const marker of markers){
   if(marker.deleted||marker.worker!==worker||marker.session!==session||!validFloor(marker.physicalFloor))continue;
   const match=String(marker.shelf||'').trim().toUpperCase().match(/^([A-P])(\d{1,2})$/);
   if(match)completed.add(`${Number(marker.physicalFloor)}:${match[1]}${pad2(match[2])}`);
+ }
+ for(const record of rows){
+  if(record.deleted||record.worker!==worker||record.session!==session)continue;
+  const shelf=String(record.location||'').trim().toUpperCase().match(/^[A-P]\d{2}(?=(?:\d{2}){0,2}(?:-|$))/)?.[0];
+  const floor=validFloor(record.physicalFloor)?Number(record.physicalFloor):floorFromLevel(record.locationFields?.level);
+  if(shelf&&floor)completed.add(`${floor}:${shelf}`);
  }
  const remaining=countScopeFloors.map(floor=>({
   floor,shelves:shelfNames.filter(shelf=>!completed.has(`${floor}:${shelf}`)),
@@ -73,7 +79,7 @@ function initCountProgress(){
   }
   showEditorStatus();
   const {shelves:shelfNames}=parseCountScope(saved);
-  progress=getCountScopeProgress(shelfNames||[],shelves,worker,session);
+  progress=getCountScopeProgress(shelfNames||[],shelves,records,worker,session);
   button.hidden=!progress.total;
   const percent=progress.total?Math.round(progress.done/progress.total*100):0;
   summary.textContent=`已盘完 ${progress.done}/${progress.total} · 剩余 ${progress.left} · ${percent}%`;
