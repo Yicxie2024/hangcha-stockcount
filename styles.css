@@ -327,7 +327,7 @@ body.undo-visible #toast{bottom:calc(146px + env(safe-area-inset-bottom,0px))}
 .part-search .part-search-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .part-search .part-search-header label { margin: 0 auto 0 0; }
 .scan-stock-code { min-height: 44px; }
-.stock-code-dialog { position: fixed; inset: 4dvh 0 auto; margin: 0 auto; width: min(94vw, 460px); max-height: 90dvh; padding: 14px; border: 0; border-radius: 14px; overflow: auto; }
+.stock-code-dialog { position: fixed; inset: 4dvh 0 auto; margin: 0 auto; width: min(94vw, 460px); max-height: 90dvh; padding: 14px; border: 0; border-radius: 14px; overflow: auto; -webkit-user-select: none; user-select: none; }
 .stock-code-dialog[open] { display: flex; flex-direction: column; gap: 8px; }
 .stock-code-dialog::backdrop { background: #102b46a8; }
 .stock-code-dialog h2, .stock-code-dialog p, .stock-code-dialog pre { margin: 0; }
@@ -342,11 +342,30 @@ body.undo-visible #toast{bottom:calc(146px + env(safe-area-inset-bottom,0px))}
 .stock-code-selection { position: absolute; border: 2px solid #185da4; background: #2784cc25; pointer-events: none; }
 #stockCodeReview { display: grid; gap: 5px; }
 #stockCodeReview label { margin: 0; }
-#stockCodeTranscript { max-height: 25dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border-radius: 8px; background: #edf4fb; }
-.stock-code-token { display: inline-block; max-width: 100%; min-height: 36px; border: 1px solid #aebfd0; border-radius: 6px; padding: 3px 6px; color: #153f66; background: #fff; font: inherit; overflow-wrap: anywhere; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
-.stock-code-token[aria-pressed="true"] { border-color: #185da4; color: #fff; background: #185da4; }
+.stock-code-reading-pane { position: relative; }
+#stockCodeTranscript {
+  white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px 24px; border-radius: 8px; background: #edf4fb;
+  color: #153f66; line-height: 1.5; cursor: text; touch-action: manipulation;
+  -webkit-user-select: text; user-select: text;
+}
+.stock-code-text-highlight { position: absolute; inset: 0; pointer-events: none; }
+.stock-code-text-highlight span { position: absolute; background: #2681d446; }
+.stock-code-text-handle {
+  position: absolute; width: 40px; height: 36px; touch-action: none; cursor: ew-resize;
+  -webkit-user-select: none; user-select: none;
+}
+.stock-code-text-handle.start { transform: translate(-75%, -4px); }
+.stock-code-text-handle.end { transform: translate(-25%, -4px); }
+.stock-code-text-handle::before { content: ''; position: absolute; top: 4px; width: 14px; height: 14px; border-radius: 50%; background: #185da4; }
+.stock-code-text-handle.start::before { right: 3px; border-top-right-radius: 0; }
+.stock-code-text-handle.end::before { left: 3px; border-top-left-radius: 0; }
+#stockCodeStatus:empty { display: none; }
+.stock-code-dialog:has(#stockCodeReview:not([hidden])) .stock-code-feedback { height: 6rem; flex: none; overflow: auto; }
+.stock-code-dialog:has(#stockCodeReview[hidden]) .stock-code-feedback:has(#stockCodeStatus:empty) { display: none; }
 #stockCodeReading, #stockCodeMatch { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border-radius: 8px; color: #153f66; background: #edf4fb; }
-#stockCodeReading { display: block; width: 100%; font-size: 16px; }
+#stockCodeReading { display: block; width: 100%; font-size: 16px; -webkit-user-select: text; user-select: text; }
+#stockCodeMatch { font-size: .85rem; line-height: 1.35; }
+#stockCodeConfirm { position: sticky; bottom: 0; flex-shrink: 0; touch-action: manipulation; }
 .stock-code-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .stock-code-actions .tiny, .stock-code-actions .filebtn { min-height: 44px; margin: 0; }
 .stock-code-actions .filebtn { display: inline-flex; align-items: center; font-size: .9rem; }

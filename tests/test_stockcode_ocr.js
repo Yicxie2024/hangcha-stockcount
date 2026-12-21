@@ -4,9 +4,7 @@ const {join} = require('node:path');
 const vm = require('node:vm');
 
 const scripts = ['location-lookup.js','stockcode-ocr.js'].map(name=>readFileSync(join(__dirname,'..',name),'utf8'));
-const {matchStockCode:match,stockCodeFragments:fragments} = vm.runInNewContext(
-  scripts.join('\n')+'\n({matchStockCode,stockCodeFragments})'
-);
+const match = vm.runInNewContext(scripts.join('\n')+'\nmatchStockCode');
 const part = {erp:'91.00.00.000000001',partNo:'00-AB/01',legacyCodes:['B0099991'],referenceNote:'ONLY-A-NOTE'};
 const other = {erp:'91.00.00.000000002',partNo:'GB/T 70.1-2000'};
 const catalog = [part,other,{...part,location:'A010203'}];
@@ -31,11 +29,8 @@ assert.equal(status(' '), 'empty');
 
 const code = 'AP152-710002-000';
 const fieldCatalog = [...catalog,{erp:'91.07.06.910716120',partNo:code}];
-const selected = line=>Array.from(fragments(line,fieldCatalog).filter(x=>x.selected),x=>x.selected);
-assert.deepEqual(selected('8 cable AP152–710002–000'), ['AP152–710002–000']);
-assert.deepEqual(selected('Order number: 91.07.06.910716120'), []);
-assert.deepEqual(selected('Lokaties: A05-2-108'), []);
-assert.deepEqual(selected('Part No: GB/T 70.1-2000'), ['PART NO: GB/T 70.1-2000']);
-assert.deepEqual(selected('00-AB/01 and AP152-710002-000'), ['00-AB/01',code]);
-assert.deepEqual(selected('PN AP152-710002-999'), ['AP152-710002-999']);
-assert.equal(fragments('8 cable AP152–710002–000',fieldCatalog).map(x=>x.text).join(''), '8 cable AP152–710002–000');
+assert.equal(status('AP152', fieldCatalog), 'unknown');
+assert.equal(status('8 cable AP152–710002–000', fieldCatalog), 'unknown');
+assert.equal(status('AP152–710002–000', fieldCatalog), 'matched');
+assert.equal(status('Order number: 91.07.06.910716120', fieldCatalog), 'unknown');
+assert.equal(status('Lokaties: A05-2-108', fieldCatalog), 'unknown');

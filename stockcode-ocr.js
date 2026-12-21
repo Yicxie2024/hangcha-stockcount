@@ -4,19 +4,17 @@
 const stockCodeIndexes = new WeakMap();
 const stockCodeLabel = /^(ERP(?:[ .-]*(?:NO\.?|NUMBER))?|PART[ .-]*NO\.?)(?=\s|[:#]|$)\s*[:#]?\s*(.*)$/;
 const stockCodeText = value=>catalogSearchText(value).replace(/[‐‑‒–—―]/g,'-');
-const stockCodeMetadata = /^(?:[^A-Z0-9]*)(?:(?:(?:YOUR|CUSTOMER)\s+)?ORDER\s+(?:NO\.?|NUMBER)|ORDERED\s+BY|LOKATIES|LOCATIONS?|SHIPPING\s+COST)\b/;
 const stockCodeWord = /[\p{L}\p{N}]+(?:[.．\/_＿／‐‑‒–—―－-]+[\p{L}\p{N}]+)*[.．]?/gu;
 
 function stockCodeIndex(catalog) {
   if (stockCodeIndexes.has(catalog)) return stockCodeIndexes.get(catalog);
-  const index = {erp:new Map(), partNo:new Map(), either:new Map(), maxWords:1};
+  const index = {erp:new Map(), partNo:new Map(), either:new Map()};
   for (const row of catalog) {
     const erp = catalogSearchText(row.erp);
     const partNo = catalogSearchText(row.partNo);
     const identity = JSON.stringify([erp,partNo]);
     for (const [field,code] of [['erp',stockCodeText(erp)],['partNo',stockCodeText(partNo)]]) {
       if (!code) continue;
-      index.maxWords = Math.max(index.maxWords,code.split(/\s+/).length);
       for (const byCode of [index[field],index.either]) {
         if (!byCode.has(code)) byCode.set(code,new Map());
         byCode.get(code).set(identity,row);
@@ -55,43 +53,145 @@ function matchStockCode(text,catalog) {
   return {status:'matched',row};
 }
 
-function stockCodeFragments(line,catalog) {
-  if (stockCodeMetadata.test(stockCodeText(line))) return [{text:line}];
-  const index = stockCodeIndex(catalog);
-  const label = stockCodeText(line).match(stockCodeLabel);
-  const field = label ? (label[1].startsWith('ERP') ? 'erp' : 'partNo') : 'either';
-  const tokens = [...line.matchAll(stockCodeWord)];
-  const fragments = [];
-  let offset = 0;
-  for (let i=0;i<tokens.length;i++) {
-    const start = tokens[i].index;
-    let end = start+tokens[i][0].length;
-    let used = i;
-    let found = index[field].has(stockCodeText(tokens[i][0]));
-    for (let j=i+1;j<tokens.length&&j-i<index.maxWords;j++) {
-      const prevEnd = tokens[j-1].index+tokens[j-1][0].length;
-      if (!/^\s+$/.test(line.slice(prevEnd,tokens[j].index))) break;
-      const nextEnd = tokens[j].index+tokens[j][0].length;
-      if (index[field].has(stockCodeText(line.slice(start,nextEnd)))) {
-        end = nextEnd;
-        used = j;
-        found = true;
-      }
-    }
-    const code = line.slice(start,end);
-    const normalized = stockCodeText(code);
-    // Keep counters on multi-word lines as text. Unknown code-shaped tokens
-    // can still be selected so the user sees the exact lookup result.
-    const counter = /^\d{1,3}$/.test(normalized)&&tokens.length>1&&!label;
-    if (!found && !(normalized.length>=5 && /\d/.test(normalized))) continue;
-    if (counter) continue;
-    if (offset<start) fragments.push({text:line.slice(offset,start)});
-    fragments.push({text:code,selected:(field==='either'?'':field==='erp'?'ERP: ':'PART NO: ')+code});
-    offset = end;
-    i = used;
+function initStockCodeTextSelection(text,highlight,handles,onSelect) {
+  const pane = text.parentElement;
+  let firstTap, touchStart, touchRange, drag;
+  let selected = '';
+
+  function report(value) {
+    const trimmed = value.trim();
+    if (trimmed === selected) return;
+    selected = trimmed;
+    onSelect(selected);
   }
-  if (offset<line.length) fragments.push({text:line.slice(offset)});
-  return fragments;
+
+  function clearTouchRange() {
+    touchRange = drag = undefined;
+    highlight.replaceChildren();
+    handles.forEach(handle=>{handle.hidden=true});
+  }
+
+  function nativeRange() {
+    const selection = document.getSelection();
+    const node = text.firstChild;
+    if (!node || !selection?.rangeCount || selection.isCollapsed ||
+        (!text.contains(selection.anchorNode) && !text.contains(selection.focusNode))) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    if (!range.intersectsNode(node)) return;
+    if (range.startContainer!==node) range.setStart(node,0);
+    if (range.endContainer!==node) range.setEnd(node,node.length);
+    if (!range.collapsed) return range;
+  }
+
+  function reset() {
+    touchStart = firstTap = undefined;
+    const selection = document.getSelection();
+    if (text.contains(selection?.anchorNode) || text.contains(selection?.focusNode)) selection.removeAllRanges();
+    clearTouchRange();
+    report('');
+  }
+
+  function caretOffset(x,y) {
+    const position = document.caretPositionFromPoint?.(x,y);
+    if (position) return position.offsetNode===text.firstChild ? position.offset : undefined;
+    const range = document.caretRangeFromPoint?.(x,y);
+    if (range?.startContainer===text.firstChild) return range.startOffset;
+  }
+
+  function drawTouchRange(start,end) {
+    const range = document.createRange();
+    range.setStart(text.firstChild,start);
+    range.setEnd(text.firstChild,end);
+    const rects = [...range.getClientRects()].filter(rect=>rect.width>0);
+    if (!rects.length) return;
+    touchRange = range;
+    const frame = pane.getBoundingClientRect();
+    highlight.replaceChildren(...rects.map(rect=>{
+      const box = document.createElement('span');
+      Object.assign(box.style,{left:rect.left-frame.left+'px',top:rect.top-frame.top+'px',
+                              width:rect.width+'px',height:rect.height+'px'});
+      return box;
+    }));
+    handles.forEach((handle,index)=>{
+      const rect = index===0 ? rects[0] : rects.at(-1);
+      handle.style.left = (index===0 ? rect.left : rect.right)-frame.left+'px';
+      handle.style.top = rect.bottom-frame.top+'px';
+      handle.hidden = false;
+    });
+    report(range.toString());
+  }
+
+  document.addEventListener('selectionchange',()=>{
+    if (!text.offsetWidth) return;
+    const range = nativeRange();
+    if (range) {
+      clearTouchRange();
+      report(range.toString());
+    } else {
+      const selection = document.getSelection();
+      // The browser may dismiss the highlight when the user presses Confirm.
+      // Keep that candidate until another selection starts in the transcript.
+      if (selection && !selection.isCollapsed &&
+          (text.contains(selection.anchorNode) || text.contains(selection.focusNode))) report('');
+    }
+  });
+
+  text.addEventListener('pointerdown',event=>{
+    report('');
+    clearTouchRange();
+    if (event.pointerType==='touch' && event.isPrimary) {
+      touchStart = {x:event.clientX,y:event.clientY,time:event.timeStamp};
+    }
+  });
+
+  // Some mobile browsers pan or do nothing on a double tap in static text.
+  // Give them a text range with draggable endpoints if native selection is absent.
+  text.addEventListener('pointerup',event=>{
+    if (event.pointerType!=='touch' || !event.isPrimary || !touchStart) return;
+    const tap = {x:event.clientX,y:event.clientY,time:event.timeStamp};
+    const near = position=>Math.hypot(tap.x-position.x,tap.y-position.y)<24;
+    const isTap = near(touchStart) && tap.time-touchStart.time<300;
+    touchStart = undefined;
+    const isDouble = isTap && firstTap && near(firstTap) && tap.time-firstTap.time<380;
+    firstTap = isTap && !isDouble ? tap : undefined;
+    if (!isDouble) return;
+    const node = text.firstChild;
+    requestAnimationFrame(()=>{
+      if (text.firstChild!==node || !text.offsetWidth || nativeRange()) return;
+      const offset = caretOffset(tap.x,tap.y);
+      if (offset===undefined) return;
+      const token = [...node.data.matchAll(stockCodeWord)].find(word=>
+        offset>=word.index && offset<=word.index+word[0].length);
+      if (token) drawTouchRange(token.index,token.index+token[0].length);
+    });
+  });
+  text.addEventListener('pointercancel',()=>{touchStart=firstTap=undefined});
+
+  handles.forEach((handle,index)=>{
+    handle.addEventListener('pointerdown',event=>{
+      if (!touchRange || !event.isPrimary || event.button!==0) return;
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      const rects = [...touchRange.getClientRects()].filter(rect=>rect.width>0);
+      const rect = index===0 ? rects[0] : rects.at(-1);
+      drag = {id:event.pointerId,dx:(index===0 ? rect.left : rect.right)-event.clientX,
+              dy:(rect.top+rect.bottom)/2-event.clientY};
+    });
+    handle.addEventListener('pointermove',event=>{
+      if (drag?.id!==event.pointerId || !touchRange) return;
+      const offset = caretOffset(event.clientX+drag.dx,event.clientY+drag.dy);
+      if (offset===undefined) return;
+      const {startOffset:start,endOffset:end} = touchRange;
+      if (index===0 && offset<end) drawTouchRange(offset,end);
+      if (index===1 && offset>start) drawTouchRange(start,offset);
+    });
+    handle.addEventListener('lostpointercapture',()=>{drag=undefined});
+  });
+  window.addEventListener('resize',()=>{
+    if (touchRange) drawTouchRange(touchRange.startOffset,touchRange.endOffset);
+  });
+
+  return reset;
 }
 
 let stockOcrLibrary;
@@ -116,15 +216,27 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   const status = find('stockCodeStatus'), reading = find('stockCodeReading'), match = find('stockCodeMatch');
   const review = find('stockCodeReview'), lookup = find('stockCodeLookup');
   const transcript = find('stockCodeTranscript'), editReading = find('stockCodeEditReading');
+  const transcriptPane = transcript.parentElement;
   const photo = find('stockCodePhoto'), outline = find('stockCodeSelection');
   const crop = find('stockCodeCrop'), rescan = find('stockCodeRescan');
   const confirm = find('stockCodeConfirm'), camera = find('stockCodeCamera'), capture = find('stockCodeCapture');
   const vendor = new URL('vendor/ocr/',document.baseURI);
   let stream, worker, photoUrl, matchedCatalog;
-  let selectionForClick, activeToken;
+  let selectionForClick;
   let matchRow = null, reviewedText = '', cropping = false, drag = null, area = null;
   let generation = 0;
   const current = turn=>dialog.open && turn===generation;
+  const resetSelection = initStockCodeTextSelection(
+    transcript,find('stockCodeTextHighlight'),[find('stockCodeTextStart'),find('stockCodeTextEnd')],
+    selected=>{
+      if (!dialog.open || review.hidden || editReading.open) return;
+      if (selected) matchChosen(selected);
+      else {
+        clearMatch();
+        status.textContent = '';
+      }
+    },
+  );
   const messages = {
     empty:'请选择或粘贴一条完整的 ERP 或 Part No.。',
     multipleLines:'请在识别文字中只选中一个完整编号。',
@@ -141,8 +253,6 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   }
 
   function clearMatch() {
-    activeToken?.setAttribute('aria-pressed','false');
-    activeToken = undefined;
     match.hidden = true;
     match.textContent = '';
     confirm.disabled = true;
@@ -173,6 +283,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
       photo.hidden = crop.hidden = true;
     }
     review.hidden = true;
+    resetSelection();
     transcript.replaceChildren();
     editReading.open = false;
     reading.value = '';
@@ -224,40 +335,13 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   }
 
   function showReading(text) {
-    let selectable = false, metadataContinues = false;
-    transcript.replaceChildren();
-    for (const line of text.split(/\r?\n/)) {
-      const row = document.createElement('div');
-      const normalized = stockCodeText(line);
-      const fragments = metadataContinues&&!stockCodeLabel.test(normalized)
-        ? [{text:line}] : stockCodeFragments(line,getCatalog());
-      if (normalized) {
-        const heading = normalized.match(stockCodeMetadata);
-        metadataContinues = Boolean(heading && /^[:.\s]*$/.test(normalized.slice(heading[0].length)));
-      }
-      for (const fragment of fragments) {
-        if (!fragment.selected) {
-          row.append(document.createTextNode(fragment.text));
-          continue;
-        }
-        selectable = true;
-        const token = document.createElement('button');
-        token.type = 'button';
-        token.className = 'stock-code-token';
-        token.textContent = fragment.text;
-        token.setAttribute('aria-pressed','false');
-        token.onclick = ()=>{if (activeToken!==token) matchChosen(fragment.selected,fragment.text,token)};
-        row.append(token);
-      }
-      transcript.append(row);
-    }
-    transcript.hidden = !text;
+    transcript.textContent = text;
+    transcriptPane.hidden = !text;
     reading.value = text;
     reading.setSelectionRange(0,0);
     review.hidden = false;
     editReading.open = false;
-    status.textContent = selectable ? '点选完整编号，再确认零件。'
-      : '可框选照片重读，或更正编号。';
+    status.textContent = text ? '' : '未读到文字。可框选照片重读，或更正编号。';
   }
 
   async function recognize(canvas,turn,fullPhoto=canvas) {
@@ -341,6 +425,15 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     const selected = reading.value.slice(reading.selectionStart,reading.selectionEnd).trim();
     return selected || reading.value.trim();
   }
+  editReading.addEventListener('toggle',()=>{
+    if (review.hidden) return;
+    transcriptPane.hidden = editReading.open || !transcript.textContent;
+    if (editReading.open) {
+      resetSelection();
+      clearMatch();
+      status.textContent = '';
+    }
+  });
   reading.addEventListener('pointerdown',()=>{
     if (matchRow) {
       clearMatch();
@@ -355,14 +448,10 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   lookup.onclick = ()=>{
     const selected = selectionForClick ?? chosenText();
     selectionForClick = undefined;
-    matchChosen(selected,selected);
+    matchChosen(selected);
   };
-  function matchChosen(selected,display,token) {
+  function matchChosen(selected) {
     clearMatch();
-    if (token) {
-      activeToken = token;
-      token.setAttribute('aria-pressed','true');
-    }
     const catalog = getCatalog();
     const result = /[\r\n]/.test(selected) ? {status:'multipleLines'} : matchStockCode(selected,catalog);
     if (result.status !== 'matched') {
@@ -372,10 +461,10 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     matchRow = result.row;
     matchedCatalog = catalog;
     reviewedText = reading.value;
-    match.textContent = ['所选编号 '+display,matchRow.name,matchRow.erp && 'ERP '+matchRow.erp,
+    match.textContent = ['所选编号 '+selected,matchRow.name,matchRow.erp && 'ERP '+matchRow.erp,
                          matchRow.partNo && 'Part No. '+matchRow.partNo].filter(Boolean).join('\n');
     match.hidden = false;
-    status.textContent = '找到唯一匹配，请核对后确认。';
+    status.textContent = '';
     confirm.disabled = false;
   }
 
@@ -398,10 +487,11 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     if (!image.complete || !image.naturalWidth) return;
     setCropping(!cropping);
     if (cropping) {
+      resetSelection();
       clearMatch();
       status.textContent = '在照片上拖出包含完整编号的方框。';
     } else {
-      status.textContent = '点选正确编号，再确认零件。';
+      status.textContent = '';
     }
   };
   photo.addEventListener('pointerdown',event=>{
