@@ -4,7 +4,9 @@ const {join} = require('node:path');
 const vm = require('node:vm');
 
 const scripts = ['location-lookup.js','stockcode-ocr.js'].map(name=>readFileSync(join(__dirname,'..',name),'utf8'));
-const match = vm.runInNewContext(scripts.join('\n')+'\nmatchStockCode');
+const {matchStockCode:match,stockCodeQuadIsUsable,stockCodeQuadProjection} = vm.runInNewContext(
+  scripts.join('\n')+'\n({matchStockCode,stockCodeQuadIsUsable,stockCodeQuadProjection})'
+);
 const part = {erp:'91.00.00.000000001',partNo:'00-AB/01',legacyCodes:['B0099991'],referenceNote:'ONLY-A-NOTE'};
 const other = {erp:'91.00.00.000000002',partNo:'GB/T 70.1-2000'};
 const catalog = [part,other,{...part,location:'A010203'}];
@@ -34,3 +36,17 @@ assert.equal(status('8 cable AP152–710002–000', fieldCatalog), 'unknown');
 assert.equal(status('AP152–710002–000', fieldCatalog), 'matched');
 assert.equal(status('Order number: 91.07.06.910716120', fieldCatalog), 'unknown');
 assert.equal(status('Lokaties: A05-2-108', fieldCatalog), 'unknown');
+
+const quad = [{x:.12,y:.21},{x:.81,y:.08},{x:.89,y:.45},{x:.08,y:.71}];
+assert.equal(stockCodeQuadIsUsable(quad,1000,800),true);
+assert.equal(stockCodeQuadIsUsable([quad[0],quad[2],quad[1],quad[3]],1000,800),false);
+assert.equal(stockCodeQuadIsUsable([quad[0],quad[0],quad[2],quad[3]],1000,800),false);
+
+const projection = stockCodeQuadProjection(quad);
+for (const [i,[u,v]] of [[0,0],[1,0],[1,1],[0,1]].entries()) {
+  const weight = 1+projection.perspectiveX*u+projection.perspectiveY*v;
+  const x = (projection.originX+projection.alongX*u+projection.downX*v)/weight;
+  const y = (projection.originY+projection.alongY*u+projection.downY*v)/weight;
+  assert.ok(Math.abs(x-quad[i].x)<1e-10);
+  assert.ok(Math.abs(y-quad[i].y)<1e-10);
+}

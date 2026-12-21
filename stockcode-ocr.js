@@ -279,16 +279,104 @@ function cropReadingMatchesCatalog(text,catalog) {
       word.length>=4 && index.either.get(stockCodeText(word))?.size===1));
 }
 
+function stockCodeQuadBounds(points) {
+  const xs = points.map(point=>point.x), ys = points.map(point=>point.y);
+  return {left:Math.min(...xs),top:Math.min(...ys),right:Math.max(...xs),bottom:Math.max(...ys)};
+}
+
+function stockCodeQuadTurn(a,b,c) {
+  return (b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x);
+}
+
+function stockCodeQuadIsUsable(points,width,height) {
+  return points.every((point,i)=>{
+    const next = points[(i+1)%4], after = points[(i+2)%4];
+    const edgeLength = Math.hypot((next.x-point.x)*width,(next.y-point.y)*height);
+    // Keep the outline convex and give each edge enough pixels for OCR.
+    return edgeLength>=8 && stockCodeQuadTurn(point,next,after)*width*height>=2*edgeLength;
+  });
+}
+
+function stockCodeQuadProjection([a,b,c,d]) {
+  // Map the unit square's corners to the photograph in clockwise order.
+  const dx1 = b.x-c.x, dy1 = b.y-c.y, dx2 = d.x-c.x, dy2 = d.y-c.y;
+  const dx = a.x-b.x+c.x-d.x, dy = a.y-b.y+c.y-d.y;
+  const determinant = dx1*dy2-dx2*dy1;
+  const perspectiveX = (dx*dy2-dx2*dy)/determinant;
+  const perspectiveY = (dx1*dy-dx*dy1)/determinant;
+  return {perspectiveX,perspectiveY,
+          originX:a.x,alongX:b.x-a.x+perspectiveX*b.x,downX:d.x-a.x+perspectiveY*d.x,
+          originY:a.y,alongY:b.y-a.y+perspectiveX*b.y,downY:d.y-a.y+perspectiveY*d.y};
+}
+
+function rectifyStockCodeQuad(source,selection) {
+  const points = selection.map(point=>({x:point.x*source.naturalWidth,y:point.y*source.naturalHeight}));
+  const [a,b,c,d] = points;
+  const distance = (first,second)=>Math.hypot(first.x-second.x,first.y-second.y);
+  const width = Math.max(distance(a,b),distance(d,c)), height = Math.max(distance(a,d),distance(b,c));
+  const scale = Math.min(1,1600/Math.max(width,height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1,Math.round(width*scale));
+  canvas.height = Math.max(1,Math.round(height*scale));
+
+  const bounds = stockCodeQuadBounds(points);
+  const left = Math.floor(bounds.left), top = Math.floor(bounds.top);
+  const sourceWidth = Math.ceil(bounds.right)-left, sourceHeight = Math.ceil(bounds.bottom)-top;
+  const sampleScale = Math.min(1,2000/Math.max(sourceWidth,sourceHeight));
+  const sample = document.createElement('canvas');
+  sample.width = Math.ceil(sourceWidth*sampleScale);
+  sample.height = Math.ceil(sourceHeight*sampleScale);
+  const sampleContext = sample.getContext('2d',{alpha:false,willReadFrequently:true});
+  sampleContext.fillStyle = '#fff';
+  sampleContext.fillRect(0,0,sample.width,sample.height);
+  sampleContext.imageSmoothingQuality = 'high';
+  sampleContext.drawImage(source,left,top,sourceWidth,sourceHeight,0,0,sample.width,sample.height);
+  const pixels = sampleContext.getImageData(0,0,sample.width,sample.height).data;
+  const projection = stockCodeQuadProjection(points.map(point=>({
+    x:(point.x-left)*sample.width/sourceWidth,y:(point.y-top)*sample.height/sourceHeight,
+  })));
+  const context = canvas.getContext('2d',{alpha:false});
+  const output = context.createImageData(canvas.width,canvas.height);
+  // Sample backward from each output pixel so even a tapered crop has no gaps.
+  for (let y=0;y<canvas.height;y++) {
+    const v = (y+.5)/canvas.height;
+    const rowX = projection.originX+projection.downX*v, rowY = projection.originY+projection.downY*v;
+    const rowWeight = 1+projection.perspectiveY*v;
+    for (let x=0;x<canvas.width;x++) {
+      const u = (x+.5)/canvas.width;
+      const weight = rowWeight+projection.perspectiveX*u;
+      const px = Math.max(0,Math.min(sample.width-1,(rowX+projection.alongX*u)/weight-.5));
+      const py = Math.max(0,Math.min(sample.height-1,(rowY+projection.alongY*u)/weight-.5));
+      const x0 = Math.floor(px), y0 = Math.floor(py);
+      const nextX = x0+1<sample.width ? 4 : 0, nextY = y0+1<sample.height ? sample.width*4 : 0;
+      const aWeight = px-x0, bWeight = py-y0;
+      const from = (y0*sample.width+x0)*4, to = (y*canvas.width+x)*4;
+      for (let channel=0;channel<3;channel++) {
+        const index = from+channel;
+        const upper = pixels[index]+(pixels[index+nextX]-pixels[index])*aWeight;
+        const lower = pixels[index+nextY]+(pixels[index+nextY+nextX]-pixels[index+nextY])*aWeight;
+        output.data[to+channel] = upper+(lower-upper)*bWeight;
+      }
+      output.data[to+3] = 255;
+    }
+  }
+  context.putImageData(output,0,0);
+  return canvas;
+}
+
 function initStockCodePhotoCrop(onRescan) {
   const dialog = document.getElementById('stockCodeCropDialog');
   const find = id=>dialog.querySelector('#'+id);
   const surface = find('stockCodeCropSurface'), frame = find('stockCodeCropFrame');
   const image = find('stockCodeCropImage'), outline = find('stockCodeSelection');
+  const mask = outline.querySelector('.stock-code-selection-mask');
+  const edges = Array.from(outline.querySelectorAll('.stock-code-selection-edge'));
+  const handles = Array.from(outline.querySelectorAll('.stock-code-selection-handle'));
   const zoomIn = find('stockCodeZoomIn'), zoomOut = find('stockCodeZoomOut'), zoomLevel = find('stockCodeZoomLevel');
   const pan = find('stockCodePan'), hint = find('stockCodeCropHint'), rescan = find('stockCodeRescan');
   const clamp = (value,min,max)=>Math.min(max,Math.max(min,value));
   const pointers = new Map();
-  let photoSize, photoSource, placement, area, drag, pinch, rescanTouch;
+  let photoSize, photoSource, placement, selection, drag, pinch, rescanTouch;
   let zoom = 1, centerX = .5, centerY = .5, panning = false;
 
   function layout() {
@@ -304,18 +392,26 @@ function initStockCodePhotoCrop(onRescan) {
     centerY = (viewportHeight/2-top)/height;
     placement = {width,height,left,top,viewportWidth,viewportHeight,fit};
     Object.assign(frame.style,{width:width+'px',height:height+'px',transform:'translate('+left+'px,'+top+'px)'});
+    drawSelection();
   }
 
-  function drawArea() {
-    outline.hidden = !area?.width || !area.height;
+  function drawSelection() {
+    outline.hidden = !selection || !placement;
     if (!outline.hidden) {
-      outline.style.left = area.x*100+'%';
-      outline.style.top = area.y*100+'%';
-      outline.style.width = area.width*100+'%';
-      outline.style.height = area.height*100+'%';
+      const points = selection.map(point=>point.x*100+'% '+point.y*100+'%');
+      mask.style.clipPath = 'polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,'+
+        [...points,points[0]].join(',')+',0 0)';
+      for (let i=0;i<4;i++) {
+        const point = selection[i], next = selection[(i+1)%4];
+        const left = point.x*placement.width+'px', top = point.y*placement.height+'px';
+        const dx = (next.x-point.x)*placement.width, dy = (next.y-point.y)*placement.height;
+        Object.assign(handles[i].style,{left,top});
+        Object.assign(edges[i].style,{left,top,width:Math.hypot(dx,dy)+'px',
+                                      transform:'rotate('+Math.atan2(dy,dx)+'rad)'});
+      }
     }
     rescan.disabled = pointers.size>0 || outline.hidden ||
-      area.width*photoSize.width<8 || area.height*photoSize.height<8;
+      !stockCodeQuadIsUsable(selection,photoSize.width,photoSize.height);
   }
 
   function setPanning(active) {
@@ -323,7 +419,7 @@ function initStockCodePhotoCrop(onRescan) {
     surface.toggleAttribute('data-panning',active);
     pan.setAttribute('aria-pressed',String(active));
     hint.textContent = active ? '拖动照片，再点「移动照片」继续框选。'
-      : '双指缩放或移动照片。单指画框，拖框内或四角调整。';
+      : '双指缩放或移动照片。画框后，四个角可分别拖动。';
   }
 
   function setZoom(level) {
@@ -336,9 +432,10 @@ function initStockCodePhotoCrop(onRescan) {
   }
 
   function stepZoom(change) {
-    if (change>0 && zoom===1 && area) {
-      centerX = area.x+area.width/2;
-      centerY = area.y+area.height/2;
+    if (change>0 && zoom===1 && selection) {
+      const bounds = stockCodeQuadBounds(selection);
+      centerX = (bounds.left+bounds.right)/2;
+      centerY = (bounds.top+bounds.bottom)/2;
     }
     setZoom(zoom+change);
   }
@@ -353,16 +450,14 @@ function initStockCodePhotoCrop(onRescan) {
   }
 
   function hitCorner(point) {
-    if (!area?.width || !area.height) return;
-    const right = area.x+area.width, bottom = area.y+area.height;
+    if (!selection) return;
     let nearest, distance = 24;
-    for (const [x,otherX] of [[area.x,right],[right,area.x]]) {
-      for (const [y,otherY] of [[area.y,bottom],[bottom,area.y]]) {
-        const gap = Math.hypot((x-point.x)*placement.width,(y-point.y)*placement.height);
-        if (gap>=distance) continue;
-        distance = gap;
-        nearest = {x,y,otherX,otherY};
-      }
+    for (let i=0;i<4;i++) {
+      const corner = selection[i];
+      const gap = Math.hypot((corner.x-point.x)*placement.width,(corner.y-point.y)*placement.height);
+      if (gap>=distance) continue;
+      distance = gap;
+      nearest = i;
     }
     return nearest;
   }
@@ -379,21 +474,20 @@ function initStockCodePhotoCrop(onRescan) {
     pointers.set(event.pointerId,local);
     surface.setPointerCapture(event.pointerId);
     if (pointers.size===2) {
-      if (drag) area = drag.previous;
+      if (drag) selection = drag.previous;
       drag = undefined;
       const {middle,distance} = touchGeometry();
       pinch = {distance,zoom,anchor:pointInPhoto(middle)};
     } else {
       const point = pointInPhoto(local);
       const corner = panning ? undefined : hitCorner(point);
-      const inside = area && point.x>=area.x && point.x<=area.x+area.width &&
-                             point.y>=area.y && point.y<=area.y+area.height;
-      if (panning || corner || (point.x>=0 && point.x<=1 && point.y>=0 && point.y<=1)) {
-        const mode = panning ? 'pan' : corner ? 'resize' : inside ? 'move' : 'draw';
-        drag = {local,point,corner,mode,centerX,centerY,previous:area};
+      const inside = selection?.every((start,i)=>stockCodeQuadTurn(start,selection[(i+1)%4],point)>=0);
+      if (panning || corner!==undefined || (point.x>=0 && point.x<=1 && point.y>=0 && point.y<=1)) {
+        const mode = panning ? 'pan' : corner!==undefined ? 'corner' : inside ? 'move' : 'draw';
+        drag = {local,point,corner,mode,centerX,centerY,previous:selection};
       }
     }
-    drawArea();
+    drawSelection();
   });
 
   function move(event) {
@@ -418,18 +512,25 @@ function initStockCodePhotoCrop(onRescan) {
     const point = pointInPhoto(local);
     const dx = point.x-drag.point.x, dy = point.y-drag.point.y;
     if (drag.mode==='move') {
-      const {x,y,width,height} = drag.previous;
-      area = {x:clamp(x+dx,0,1-width),y:clamp(y+dy,0,1-height),width,height};
+      const bounds = stockCodeQuadBounds(drag.previous);
+      const moveX = clamp(dx,-bounds.left,1-bounds.right);
+      const moveY = clamp(dy,-bounds.top,1-bounds.bottom);
+      selection = drag.previous.map(({x,y})=>({x:x+moveX,y:y+moveY}));
+    } else if (drag.mode==='corner') {
+      const proposed = [...drag.previous];
+      const corner = proposed[drag.corner];
+      proposed[drag.corner] = {x:clamp(corner.x+dx,0,1),y:clamp(corner.y+dy,0,1)};
+      if (stockCodeQuadIsUsable(proposed,photoSize.width,photoSize.height)) selection = proposed;
     } else {
-      const {corner} = drag;
-      const startX = corner ? corner.otherX : drag.point.x, startY = corner ? corner.otherY : drag.point.y;
-      const x = clamp(corner ? corner.x+dx : point.x,0,1);
-      const y = clamp(corner ? corner.y+dy : point.y,0,1);
-      // A tap outside the box gives the next drag a clean start without erasing the selection.
-      if (x===startX && y===startY && drag.mode==='draw') return;
-      area = {x:Math.min(startX,x),y:Math.min(startY,y),width:Math.abs(startX-x),height:Math.abs(startY-y)};
+      const x = clamp(point.x,0,1), y = clamp(point.y,0,1);
+      const {x:startX,y:startY} = drag.point;
+      // Tapping outside an existing outline leaves it in place.
+      if (x===startX || y===startY) return;
+      const left = Math.min(startX,x), top = Math.min(startY,y);
+      const right = Math.max(startX,x), bottom = Math.max(startY,y);
+      selection = [{x:left,y:top},{x:right,y:top},{x:right,y:bottom},{x:left,y:bottom}];
     }
-    drawArea();
+    drawSelection();
   }
 
   surface.addEventListener('pointermove',move);
@@ -438,13 +539,13 @@ function initStockCodePhotoCrop(onRescan) {
     move(event);
     pointers.delete(event.pointerId);
     drag = pinch = undefined;
-    drawArea();
+    drawSelection();
   });
   function cancelPointer(event) {
     if (!pointers.delete(event.pointerId)) return;
-    if (drag) area = drag.previous;
+    if (drag) selection = drag.previous;
     drag = pinch = undefined;
-    drawArea();
+    drawSelection();
   }
   surface.addEventListener('pointercancel',cancelPointer);
   surface.addEventListener('lostpointercapture',cancelPointer);
@@ -453,8 +554,8 @@ function initStockCodePhotoCrop(onRescan) {
   zoomOut.onclick = ()=>stepZoom(-1);
   pan.onclick = ()=>setPanning(!panning);
   function rescanArea() {
-    if (!dialog.open || rescan.disabled || !area) return;
-    const selected = area;
+    if (!dialog.open || rescan.disabled || !selection) return;
+    const selected = selection;
     dialog.close();
     onRescan(selected);
   }
@@ -489,13 +590,12 @@ function initStockCodePhotoCrop(onRescan) {
         photoSize = {width:source.naturalWidth,height:source.naturalHeight};
         centerX = centerY = .5;
         zoom = 1;
-        area = undefined;
+        selection = undefined;
       }
       image.src = source.src;
       dialog.showModal();
       setPanning(false);
       setZoom(zoom);
-      drawArea();
     },
     close() {
       if (dialog.open) dialog.close();
@@ -520,10 +620,18 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   let matchRow = null, reviewedText = '';
   let generation = 0;
   const current = turn=>dialog.open && turn===generation;
-  const photoCrop = initStockCodePhotoCrop(area=>{
-    const width = image.naturalWidth, height = image.naturalHeight;
-    const canvas = labelCanvas(image,area.x*width,area.y*height,area.width*width,area.height*height);
-    void recognize(canvas,clearAttempt(true),{preview:null,cropped:true});
+  const photoCrop = initStockCodePhotoCrop(selection=>{
+    try {
+      const [a,b,c,d] = selection;
+      const width = image.naturalWidth, height = image.naturalHeight;
+      const rectangular = a.y===b.y && c.y===d.y && a.x===d.x && b.x===c.x;
+      const canvas = rectangular ? labelCanvas(image,a.x*width,a.y*height,(b.x-a.x)*width,(d.y-a.y)*height)
+        : rectifyStockCodeQuad(image,selection);
+      void recognize(canvas,clearAttempt(true),{preview:null,cropped:true});
+    } catch {
+      clearMatch();
+      status.textContent = '无法读取所选范围，请重新框选。';
+    }
   });
   const resetSelection = initStockCodeTextSelection(
     transcript,find('stockCodeTextHighlight'),[find('stockCodeTextStart'),find('stockCodeTextEnd')],
