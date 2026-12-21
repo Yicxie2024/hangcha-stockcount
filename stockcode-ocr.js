@@ -208,6 +208,154 @@ function loadStockOcrLibrary(base) {
   return stockOcrLibrary;
 }
 
+function initStockCodePhotoCrop(onRescan) {
+  const dialog = document.getElementById('stockCodeCropDialog');
+  const find = id=>dialog.querySelector('#'+id);
+  const surface = find('stockCodeCropSurface'), frame = find('stockCodeCropFrame');
+  const image = find('stockCodeCropImage'), outline = find('stockCodeSelection');
+  const zoomIn = find('stockCodeZoomIn'), zoomOut = find('stockCodeZoomOut'), zoomLevel = find('stockCodeZoomLevel');
+  const pan = find('stockCodePan'), hint = find('stockCodeCropHint'), rescan = find('stockCodeRescan');
+  const clamp = (value,min,max)=>Math.min(max,Math.max(min,value));
+  let photoSize, placement, area, drag, rescanTouch;
+  let zoom = 1, centerX = .5, centerY = .5, panning = false;
+
+  function layout() {
+    if (!dialog.open || !photoSize) return;
+    const viewportWidth = surface.clientWidth, viewportHeight = surface.clientHeight;
+    if (!viewportWidth || !viewportHeight) return;
+    const fit = Math.min(viewportWidth/photoSize.width,viewportHeight/photoSize.height);
+    const width = photoSize.width*fit*zoom, height = photoSize.height*fit*zoom;
+    const offset = (space,length,center)=>length<=space ? (space-length)/2
+      : clamp(space/2-center*length,space-length,0);
+    const left = offset(viewportWidth,width,centerX), top = offset(viewportHeight,height,centerY);
+    centerX = (viewportWidth/2-left)/width;
+    centerY = (viewportHeight/2-top)/height;
+    placement = {width,height};
+    Object.assign(frame.style,{width:width+'px',height:height+'px',transform:'translate('+left+'px,'+top+'px)'});
+  }
+
+  function drawArea() {
+    outline.hidden = !area?.width || !area.height;
+    if (!outline.hidden) {
+      outline.style.left = area.x*100+'%';
+      outline.style.top = area.y*100+'%';
+      outline.style.width = area.width*100+'%';
+      outline.style.height = area.height*100+'%';
+    }
+    rescan.disabled = Boolean(drag) || outline.hidden ||
+      area.width*photoSize.width<8 || area.height*photoSize.height<8;
+  }
+
+  function setPanning(active) {
+    panning = active;
+    surface.toggleAttribute('data-panning',active);
+    pan.setAttribute('aria-pressed',String(active));
+    hint.textContent = active ? '拖动照片，再点「移动照片」继续框选。' : '拖出方框，圈住完整编号。';
+  }
+
+  function setZoom(level) {
+    if (level>1 && zoom===1 && area) {
+      centerX = area.x+area.width/2;
+      centerY = area.y+area.height/2;
+    }
+    zoom = level;
+    zoomLevel.value = zoom+'×';
+    zoomOut.disabled = pan.disabled = zoom===1;
+    zoomIn.disabled = zoom===4;
+    if (zoom===1) setPanning(false);
+    layout();
+  }
+
+  function pointInPhoto(event) {
+    const rect = frame.getBoundingClientRect();
+    return {x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height};
+  }
+
+  function move(event) {
+    if (drag?.id!==event.pointerId) return;
+    if (drag.pan) {
+      centerX = drag.centerX-(event.clientX-drag.clientX)/placement.width;
+      centerY = drag.centerY-(event.clientY-drag.clientY)/placement.height;
+      layout();
+      return;
+    }
+    const point = pointInPhoto(event);
+    const x = clamp(point.x,0,1), y = clamp(point.y,0,1);
+    area = {x:Math.min(drag.x,x),y:Math.min(drag.y,y),
+            width:Math.abs(drag.x-x),height:Math.abs(drag.y-y)};
+    drawArea();
+  }
+
+  surface.addEventListener('pointerdown',event=>{
+    if (!event.isPrimary || event.button!==0 || !placement) return;
+    const point = pointInPhoto(event);
+    if (!panning && (point.x<0 || point.x>1 || point.y<0 || point.y>1)) return;
+    surface.setPointerCapture(event.pointerId);
+    drag = {id:event.pointerId,pan:panning,previous:area,...point,
+            clientX:event.clientX,clientY:event.clientY,centerX,centerY};
+    if (!panning) area = undefined;
+    drawArea();
+  });
+  surface.addEventListener('pointermove',move);
+  surface.addEventListener('pointerup',event=>{
+    if (drag?.id!==event.pointerId) return;
+    move(event);
+    drag = undefined;
+    drawArea();
+  });
+  surface.addEventListener('lostpointercapture',event=>{
+    if (drag?.id!==event.pointerId) return;
+    area = drag.previous;
+    drag = undefined;
+    drawArea();
+  });
+  new ResizeObserver(layout).observe(surface);
+  zoomIn.onclick = ()=>setZoom(zoom+1);
+  zoomOut.onclick = ()=>setZoom(zoom-1);
+  pan.onclick = ()=>setPanning(!panning);
+  function rescanArea() {
+    if (!dialog.open || rescan.disabled || !area) return;
+    const selected = area;
+    dialog.close();
+    onRescan(selected);
+  }
+  rescan.onclick = rescanArea;
+  // Some touch browsers suppress the click immediately after a captured drag.
+  rescan.addEventListener('touchstart',event=>{
+    rescanTouch = event.touches.length===1 ? event.changedTouches[0] : undefined;
+  },{passive:true});
+  rescan.addEventListener('touchend',event=>{
+    const start = rescanTouch, end = event.changedTouches[0];
+    rescanTouch = undefined;
+    if (!start || !end || start.identifier!==end.identifier ||
+        Math.hypot(start.clientX-end.clientX,start.clientY-end.clientY)>10) return;
+    event.preventDefault();
+    rescanArea();
+  },{passive:false});
+  rescan.addEventListener('touchcancel',()=>{rescanTouch=undefined});
+  dialog.addEventListener('close',()=>{
+    if (dialog.open) return;
+    image.removeAttribute('src');
+    drag = area = photoSize = placement = rescanTouch = undefined;
+  });
+
+  return {
+    open(source) {
+      if (dialog.open || !source.naturalWidth) return;
+      photoSize = {width:source.naturalWidth,height:source.naturalHeight};
+      centerX = centerY = .5;
+      drag = area = undefined;
+      image.src = source.src;
+      dialog.showModal();
+      setZoom(1);
+      drawArea();
+    },
+    close() {
+      if (dialog.open) dialog.close();
+    },
+  };
+}
+
 function initStockCodeScanner(getCatalog,onConfirm) {
   const dialog = document.getElementById('stockCodeScanner');
   const find = id=>dialog.querySelector('#'+id);
@@ -217,15 +365,19 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   const review = find('stockCodeReview'), lookup = find('stockCodeLookup');
   const transcript = find('stockCodeTranscript'), editReading = find('stockCodeEditReading');
   const transcriptPane = transcript.parentElement;
-  const photo = find('stockCodePhoto'), outline = find('stockCodeSelection');
-  const crop = find('stockCodeCrop'), rescan = find('stockCodeRescan');
+  const photo = find('stockCodePhoto'), crop = find('stockCodeCrop');
   const confirm = find('stockCodeConfirm'), camera = find('stockCodeCamera'), capture = find('stockCodeCapture');
   const vendor = new URL('vendor/ocr/',document.baseURI);
   let stream, worker, photoUrl, matchedCatalog;
   let selectionForClick;
-  let matchRow = null, reviewedText = '', cropping = false, drag = null, area = null;
+  let matchRow = null, reviewedText = '';
   let generation = 0;
   const current = turn=>dialog.open && turn===generation;
+  const photoCrop = initStockCodePhotoCrop(area=>{
+    const width = image.naturalWidth, height = image.naturalHeight;
+    const canvas = labelCanvas(image,area.x*width,area.y*height,area.width*width,area.height*height);
+    void recognize(canvas,clearAttempt(true),{preview:null,singleLine:true});
+  });
   const resetSelection = initStockCodeTextSelection(
     transcript,find('stockCodeTextHighlight'),[find('stockCodeTextStart'),find('stockCodeTextEnd')],
     selected=>{
@@ -260,14 +412,10 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     reviewedText = '';
   }
 
-  function setCropping(active) {
-    cropping = active;
-    drag = area = null;
-    photo.classList.toggle('stock-code-cropping',active);
-    crop.textContent = active ? '取消框选' : '框选照片';
-    outline.hidden = true;
-    rescan.hidden = !active;
-    rescan.disabled = true;
+  function showPhoto(url) {
+    photoUrl = url;
+    image.src = url;
+    photo.hidden = false;
   }
 
   function clearAttempt(keepPhoto=false) {
@@ -275,12 +423,12 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     stopCamera();
     if (worker) void worker.terminate().catch(()=>{});
     worker = undefined;
-    setCropping(false);
+    photoCrop.close();
     if (!keepPhoto) {
       if (photoUrl) URL.revokeObjectURL(photoUrl);
       photoUrl = undefined;
       image.removeAttribute('src');
-      photo.hidden = crop.hidden = true;
+      photo.hidden = true;
     }
     review.hidden = true;
     resetSelection();
@@ -344,20 +492,18 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     status.textContent = text ? '' : '未读到文字。可框选照片重读，或更正编号。';
   }
 
-  async function recognize(canvas,turn,fullPhoto=canvas) {
+  async function recognize(canvas,turn,{preview=canvas,singleLine=false}={}) {
     status.textContent = '正在准备离线识别…';
     let activeWorker;
     try {
       const blob = await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
       if (!current(turn)) return;
       if (!blob) throw Error('Could not read label image');
-      if (fullPhoto) {
-        const preview = fullPhoto===canvas ? blob : await new Promise(resolve=>fullPhoto.toBlob(resolve,'image/png'));
+      if (preview) {
+        const previewBlob = preview===canvas ? blob : await new Promise(resolve=>preview.toBlob(resolve,'image/png'));
         if (!current(turn)) return;
-        if (!preview) throw Error('Could not read label image');
-        photoUrl = URL.createObjectURL(preview);
-        image.src = photoUrl;
-        photo.hidden = crop.hidden = false;
+        if (!previewBlob) throw Error('Could not read label image');
+        showPhoto(URL.createObjectURL(previewBlob));
       }
       const tess = await loadStockOcrLibrary(vendor);
       if (!current(turn)) return;
@@ -374,7 +520,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
         return;
       }
       worker = activeWorker;
-      await activeWorker.setParameters({tessedit_pageseg_mode:fullPhoto ? tess.PSM.SINGLE_BLOCK : tess.PSM.SINGLE_LINE});
+      await activeWorker.setParameters({tessedit_pageseg_mode:singleLine ? tess.PSM.SINGLE_LINE : tess.PSM.SINGLE_BLOCK});
       if (!current(turn)) return;
       status.textContent = '正在识别编号…';
       const {data} = await activeWorker.recognize(blob);
@@ -402,7 +548,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     const top = (frame.top-shown.top+(video.videoHeight*scale-shown.height)/2)/scale;
     const canvas = labelCanvas(video,left,top,frame.width/scale,frame.height/scale);
     const fullPhoto = labelCanvas(video,0,0,video.videoWidth,video.videoHeight);
-    void recognize(canvas,clearAttempt(),fullPhoto);
+    void recognize(canvas,clearAttempt(),{preview:fullPhoto});
   };
   fileInput.onchange = async ()=>{
     const selected = fileInput.files[0];
@@ -414,11 +560,14 @@ function initStockCodeScanner(getCatalog,onConfirm) {
       const source = new Image();
       source.src = sourceUrl;
       await source.decode();
-      if (current(turn)) await recognize(labelCanvas(source,0,0,source.naturalWidth,source.naturalHeight),turn);
+      if (!current(turn)) return;
+      const canvas = labelCanvas(source,0,0,source.naturalWidth,source.naturalHeight);
+      showPhoto(sourceUrl);
+      await recognize(canvas,turn,{preview:null});
     } catch (error) {
       if (current(turn)) status.textContent = '无法读取这张照片，请选择清晰的标签照片重试。';
     } finally {
-      URL.revokeObjectURL(sourceUrl);
+      if (photoUrl!==sourceUrl) URL.revokeObjectURL(sourceUrl);
     }
   };
   function chosenText() {
@@ -468,63 +617,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     confirm.disabled = false;
   }
 
-  function pointInPhoto(event) {
-    const rect = image.getBoundingClientRect();
-    const clamp = value=>Math.min(1,Math.max(0,value));
-    return {x:clamp((event.clientX-rect.left)/rect.width),y:clamp((event.clientY-rect.top)/rect.height)};
-  }
-  function drawArea() {
-    if (!area || !cropping) return;
-    const parent = photo.getBoundingClientRect(), rect = image.getBoundingClientRect();
-    outline.style.left = rect.left-parent.left+area.x*rect.width+'px';
-    outline.style.top = rect.top-parent.top+area.y*rect.height+'px';
-    outline.style.width = area.width*rect.width+'px';
-    outline.style.height = area.height*rect.height+'px';
-    outline.hidden = false;
-    rescan.disabled = area.width*image.naturalWidth<8 || area.height*image.naturalHeight<8;
-  }
-  crop.onclick = ()=>{
-    if (!image.complete || !image.naturalWidth) return;
-    setCropping(!cropping);
-    if (cropping) {
-      resetSelection();
-      clearMatch();
-      status.textContent = '在照片上拖出包含完整编号的方框。';
-    } else {
-      status.textContent = '';
-    }
-  };
-  photo.addEventListener('pointerdown',event=>{
-    if (!cropping || !event.isPrimary || event.button!==0) return;
-    event.preventDefault();
-    photo.setPointerCapture(event.pointerId);
-    drag = {id:event.pointerId,...pointInPhoto(event)};
-    area = null;
-    outline.hidden = rescan.disabled = true;
-  });
-  function moveArea(event) {
-    if (drag?.id!==event.pointerId) return;
-    const point = pointInPhoto(event);
-    area = {x:Math.min(drag.x,point.x),y:Math.min(drag.y,point.y),
-            width:Math.abs(drag.x-point.x),height:Math.abs(drag.y-point.y)};
-    drawArea();
-  }
-  photo.addEventListener('pointermove',moveArea);
-  photo.addEventListener('pointerup',event=>{
-    moveArea(event);
-    drag = null;
-  });
-  photo.addEventListener('pointercancel',()=>{
-    drag = area = null;
-    outline.hidden = rescan.disabled = true;
-  });
-  window.addEventListener('resize',drawArea);
-  rescan.onclick = ()=>{
-    if (rescan.disabled || !area) return;
-    const width = image.naturalWidth, height = image.naturalHeight;
-    const canvas = labelCanvas(image,area.x*width,area.y*height,area.width*width,area.height*height);
-    void recognize(canvas,clearAttempt(true),null);
-  };
+  crop.onclick = ()=>photoCrop.open(image);
   camera.onclick = ()=>void startCamera();
   confirm.onclick = ()=>{
     if (!matchRow || !dialog.open || confirm.disabled || reading.value!==reviewedText) return;

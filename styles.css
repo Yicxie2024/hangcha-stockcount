@@ -335,11 +335,45 @@ body.undo-visible #toast{bottom:calc(146px + env(safe-area-inset-bottom,0px))}
 .stock-code-live { position: relative; overflow: hidden; border-radius: 9px; background: #102b46; }
 .stock-code-live video { display: block; width: 100%; height: clamp(150px, 30dvh, 300px); object-fit: cover; }
 .stock-code-guide { position: absolute; inset: 28% 7%; border: 2px solid #fff; border-radius: 6px; box-shadow: 0 0 0 100vmax #102b4670; pointer-events: none; }
-.stock-code-photo { position: relative; display: flex; justify-content: center; overflow: hidden; border-radius: 8px; background: #f3f6fa; }
+.stock-code-photo { display: grid; justify-items: center; gap: 6px; border-radius: 8px; }
 #stockCodeImage { display: block; width: auto; height: auto; max-width: 100%; max-height: 27dvh; }
-.stock-code-cropping { touch-action: none; user-select: none; cursor: crosshair; }
-.stock-code-cropping #stockCodeImage { max-height: 40dvh; pointer-events: none; }
-.stock-code-selection { position: absolute; border: 2px solid #185da4; background: #2784cc25; pointer-events: none; }
+#stockCodeCrop { width: 100%; min-height: 44px; }
+.stock-code-crop-dialog {
+  position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh;
+  max-width: none; max-height: none; margin: 0; border: 0; overflow: hidden;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+           max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  background: #f3f6fa; color: #15324e;
+  -webkit-user-select: none; user-select: none;
+}
+.stock-code-crop-dialog[open] { display: flex; flex-direction: column; gap: 6px; }
+.stock-code-crop-dialog h2, #stockCodeCropHint { margin: 0; }
+.stock-code-crop-controls, .stock-code-zoom { display: flex; align-items: center; gap: 6px; }
+.stock-code-crop-controls { justify-content: space-between; }
+.stock-code-crop-dialog .tiny { min-width: 44px; min-height: 44px; touch-action: manipulation; }
+.stock-code-crop-dialog .tiny:disabled { opacity: .5; }
+.stock-code-zoom output { min-width: 2.4em; text-align: center; font-variant-numeric: tabular-nums; }
+#stockCodePan[aria-pressed="true"] { color: #fff; background: #185da4; }
+.stock-code-crop-surface {
+  position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 8px;
+  background: #102b46; touch-action: none; cursor: crosshair;
+}
+.stock-code-crop-surface[data-panning] { cursor: grab; }
+.stock-code-crop-frame { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; }
+#stockCodeCropImage { display: block; width: 100%; height: 100%; }
+.stock-code-selection {
+  position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 100vmax #102b467a;
+}
+#stockCodeRescan { flex: none; touch-action: manipulation; }
+@media (orientation: landscape) and (min-width: 500px) and (max-height: 430px) {
+  .stock-code-crop-dialog[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  .stock-code-crop-controls { margin-left: 8px; }
+  #stockCodeCropHint, .stock-code-crop-surface, #stockCodeRescan { grid-column: 1 / -1; }
+}
 #stockCodeReview { display: grid; gap: 5px; }
 #stockCodeReview label { margin: 0; }
 .stock-code-reading-pane { position: relative; }
