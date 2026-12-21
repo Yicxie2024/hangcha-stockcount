@@ -4,8 +4,9 @@
 const stockCodeIndexes = new WeakMap();
 const stockCodeLabel = /^(ERP(?:[ .-]*(?:NO\.?|NUMBER))?|PART[ .-]*NO\.?)(?=\s|[:#]|$)\s*[:#]?\s*(.*)$/;
 const stockCodeText = value=>catalogSearchText(value).replace(/[‐‑‒–—―]/g,'-');
-const stockCodeWord = /[\p{L}\p{N}]+(?:[.．\/_＿／‐‑‒–—―－-]+[\p{L}\p{N}]+)*[.．]?/gu;
-const stockCodeOtherLabel = /^[^\p{L}\p{N}]*(?:(?:YOUR\s+|CUSTOMER\s+)?ORDER\s+(?:NO|NUMBER)\b|ORDERED\s+BY\b|LO[CK]ATI(?:ES?|ONS?)\b|SHIPPING\s+COST\b)/u;
+const stockCodeKey = value=>catalogSearchText(value).replace(/[^\p{L}\p{N}]/gu,'');
+const stockCodeWord = /[\p{L}\p{N}]+(?:[^\p{L}\p{N}\s]+[\p{L}\p{N}]+)*/gu;
+const stockCodeOtherLabel = /^[^\p{L}\p{N}]*(?:(?:(?:YOUR|CUSTOMER)[^\p{L}\p{N}]+)?ORDER(?:[^\p{L}\p{N}]+(?:NO|NUMBER)\b|\s*[:#])|ORDERED[^\p{L}\p{N}]+BY\b|LO[CK]ATI(?:ES?|ONS?)\b|SHIPPING[^\p{L}\p{N}]+COST\b)/u;
 
 function stockCodeIndex(catalog) {
   if (stockCodeIndexes.has(catalog)) return stockCodeIndexes.get(catalog);
@@ -13,8 +14,9 @@ function stockCodeIndex(catalog) {
   for (const row of catalog) {
     const erp = catalogSearchText(row.erp);
     const partNo = catalogSearchText(row.partNo);
+    // Keep distinct catalog identities even when their comparison keys collide.
     const identity = JSON.stringify([erp,partNo]);
-    for (const [field,code] of [['erp',stockCodeText(erp)],['partNo',stockCodeText(partNo)]]) {
+    for (const [field,code] of [['erp',stockCodeKey(erp)],['partNo',stockCodeKey(partNo)]]) {
       if (!code) continue;
       for (const byCode of [index[field],index.either]) {
         if (!byCode.has(code)) byCode.set(code,new Map());
@@ -35,17 +37,17 @@ function matchStockCode(text,catalog) {
   for (let i=0;i<lines.length;i++) {
     const label = lines[i].match(stockCodeLabel);
     if (!label) {
-      unlabelled.push(lines[i]);
+      unlabelled.push({field:'either',code:stockCodeKey(lines[i])});
       continue;
     }
     const field = label[1].startsWith('ERP') ? 'erp' : 'partNo';
     const code = label[2] || (lines[i+1] && !stockCodeLabel.test(lines[i+1]) ? lines[++i] : '');
-    labelled.push({field,code});
+    labelled.push({field,code:stockCodeKey(code)});
   }
   if (!labelled.length && lines.length !== 1) return {status:'multipleLines'};
   const evidence = labelled.length
-    ? [...labelled,...unlabelled.filter(code=>index.either.has(code)).map(code=>({field:'either',code}))]
-    : [{field:'either',code:lines[0]}];
+    ? [...labelled,...unlabelled.filter(({code})=>index.either.has(code))]
+    : unlabelled;
   if (evidence.some(({field,code})=>!code || !index[field].has(code))) return {status:'unknown'};
   const hits = evidence.map(({field,code})=>index[field].get(code));
   if (hits.some(hit=>hit.size !== 1)) return {status:'ambiguous'};
@@ -56,24 +58,36 @@ function matchStockCode(text,catalog) {
 
 function matchLiveStockCode(text,catalog) {
   const lines = String(text || '').split(/\r?\n/).map(stockCodeText).filter(Boolean);
-  if (lines.length!==1 || stockCodeOtherLabel.test(lines[0])) return null;
+  if (lines.length!==1 || stockCodeOtherLabel.test(lines[0])) return {status:'unknown'};
   const [line] = lines;
-  const exact = matchStockCode(line,catalog);
-  if (exact.status==='matched') return exact.row;
-  if (exact.status!=='unknown' || stockCodeLabel.test(line)) return null;
+  const whole = matchStockCode(line,catalog);
+  if (whole.status!=='unknown' || stockCodeLabel.test(line)) return whole;
 
-  // A description can share the line with a code. Consider whole tokens only.
+  // OCR can insert spaces inside a code. Join consecutive code-shaped chunks
+  // without joining across intervening description words.
+  const keys = line.split(/\s+/).map(stockCodeKey).filter(Boolean);
+  const candidates = new Set(keys);
+  let joined = '';
+  for (const key of keys) {
+    if (/\p{N}/u.test(key)) joined += key;
+    else if (joined) {
+      candidates.add(joined);
+      joined = '';
+    }
+  }
+  if (joined) candidates.add(joined);
+
   const index = stockCodeIndex(catalog);
   const rows = new Set();
-  for (const word of line.split(/\s+/)) {
-    const code = word.replace(/^[([]+|[\]),;]+$/g,'');
-    if (code.length<4 || !/\d/.test(code)) continue;
+  for (const code of candidates) {
+    if (code.length<4 || !/\p{N}/u.test(code)) continue;
     const hits = index.either.get(code);
     if (!hits) continue;
-    if (hits.size!==1) return null;
+    if (hits.size!==1) return {status:'ambiguous'};
     rows.add(hits.values().next().value);
   }
-  return rows.size===1 ? rows.values().next().value : null;
+  if (rows.size>1) return {status:'ambiguous'};
+  return rows.size===1 ? {status:'matched',row:rows.values().next().value} : {status:'unknown'};
 }
 
 function initStockCodeTextSelection(text,highlight,handles,onSelect) {
@@ -342,11 +356,7 @@ function prepareStockCodeCrop(source,angle) {
 }
 
 function cropReadingMatchesCatalog(text,catalog) {
-  const index = stockCodeIndex(catalog);
-  return text.split(/\r?\n/).some(line=>
-    matchStockCode(line,catalog).status==='matched' ||
-    [...line.matchAll(stockCodeWord)].some(([word])=>
-      word.length>=4 && index.either.get(stockCodeText(word))?.size===1));
+  return text.split(/\r?\n/).some(line=>matchLiveStockCode(line,catalog).status==='matched');
 }
 
 function stockCodeQuadBounds(points) {
@@ -704,7 +714,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     empty:'请选择或粘贴一条完整的 ERP 或 Part No.。',
     multipleLines:'请在识别文字中只选中一个完整编号。',
     unknown:'所选编号未在当前参考基准中收录。可以核对文字或重新框选照片。',
-    ambiguous:'这个编号对应多个候选，请核对标签。',
+    ambiguous:'这个读数对应多个零件，请在盘点页手动核对。',
     conflict:'读出的编号对应不同零件，请分别扫描核对。',
   };
 
@@ -833,7 +843,8 @@ function initStockCodeScanner(getCatalog,onConfirm) {
           const result = await waitForLiveOcr(liveWorker.recognize(frame),signal);
           if (!active()) return;
           const catalog = getCatalog();
-          const row = matchLiveStockCode(result.data.text,catalog);
+          const candidate = matchLiveStockCode(result.data.text,catalog);
+          const row = candidate.row;
           if (row && row===previousRow && catalog===previousCatalog) {
             const blob = await new Promise(resolve=>preview.toBlob(resolve,'image/png'));
             if (!active()) return;
@@ -847,7 +858,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
           }
           previousRow = row;
           previousCatalog = catalog;
-          showStatus(row ? '正在复核编号…' : aiming);
+          showStatus(row ? '正在复核编号…' : candidate.status==='ambiguous' ? messages.ambiguous : aiming);
         }
         // Let each frame finish before scheduling the next one.
         await new Promise(resolve=>setTimeout(resolve,Math.max(120,850-(performance.now()-started))));
