@@ -20,7 +20,8 @@ assert.equal(status('00-AB/01', [...catalog,{erp:'91.00.00.000000003',partNo:'00
 assert.equal(status('000001'), 'unknown');
 assert.equal(status('0-AB/01'), 'unknown');
 assert.equal(status('00AB01'), 'unknown');
-assert.equal(status('GB/T 70.1–2000'), 'unknown');
+assert.equal(status('GB/T 70.1–2000'), 'matched');
+assert.equal(status('GB/T 70.1–2000', [...catalog,{erp:'91.00.00.000000003',partNo:'GB/T 70.1–2000'}]), 'ambiguous');
 assert.equal(status('B0099991'), 'unknown');
 assert.equal(status('ONLY-A-NOTE'), 'unknown');
 assert.equal(status('00-AB/01\nGB/T 70.1-2000'), 'multipleLines');

@@ -3,6 +3,7 @@
 
 const stockCodeIndexes = new WeakMap();
 const stockCodeLabel = /^(ERP(?:[ .-]*(?:NO\.?|NUMBER))?|PART[ .-]*NO\.?)(?=\s|[:#]|$)\s*[:#]?\s*(.*)$/;
+const stockCodeText = value=>catalogSearchText(value).replace(/[‐‑‒–—―]/g,'-');
 
 function stockCodeIndex(catalog) {
   if (stockCodeIndexes.has(catalog)) return stockCodeIndexes.get(catalog);
@@ -11,7 +12,7 @@ function stockCodeIndex(catalog) {
     const erp = catalogSearchText(row.erp);
     const partNo = catalogSearchText(row.partNo);
     const identity = JSON.stringify([erp,partNo]);
-    for (const [field,code] of [['erp',erp],['partNo',partNo]]) {
+    for (const [field,code] of [['erp',stockCodeText(erp)],['partNo',stockCodeText(partNo)]]) {
       if (!code) continue;
       for (const byCode of [index[field],index.either]) {
         if (!byCode.has(code)) byCode.set(code,new Map());
@@ -24,7 +25,7 @@ function stockCodeIndex(catalog) {
 }
 
 function matchStockCode(text,catalog) {
-  const lines = String(text || '').split(/\r?\n/).map(catalogSearchText).filter(Boolean);
+  const lines = String(text || '').split(/\r?\n/).map(stockCodeText).filter(Boolean);
   if (!lines.length) return {status:'empty'};
   const index = stockCodeIndex(catalog);
   const labelled = [];
@@ -71,16 +72,20 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   const live = find('stockCodeLive'), video = find('stockCodeVideo'), guide = find('stockCodeGuide');
   const image = find('stockCodeImage'), fileInput = find('stockCodeFile');
   const status = find('stockCodeStatus'), reading = find('stockCodeReading'), match = find('stockCodeMatch');
+  const review = find('stockCodeReview'), lookup = find('stockCodeLookup');
+  const photo = find('stockCodePhoto'), outline = find('stockCodeSelection');
+  const crop = find('stockCodeCrop'), rescan = find('stockCodeRescan');
   const confirm = find('stockCodeConfirm'), camera = find('stockCodeCamera'), capture = find('stockCodeCapture');
   const vendor = new URL('vendor/ocr/',document.baseURI);
   let stream, worker, photoUrl, matchedCatalog;
-  let matchRow = null;
+  let selectionForClick;
+  let matchRow = null, reviewedText = '', cropping = false, drag = null, area = null;
   let generation = 0;
   const current = turn=>dialog.open && turn===generation;
   const messages = {
-    empty:'没读到编号，请靠近标签再拍一次。',
-    multipleLines:'请对准一行 ERP 或 Part No. 再拍一次。',
-    unknown:'当前参考基准里没有这个完整编号，请检查标签后重拍。',
+    empty:'请选择或粘贴一条完整的 ERP 或 Part No.。',
+    multipleLines:'请在识别文字中只选中一个完整编号。',
+    unknown:'所选编号未在当前参考基准中收录。可以核对文字或重新框选照片。',
     ambiguous:'这个编号对应多个候选，请核对标签。',
     conflict:'读出的编号对应不同零件，请分别扫描核对。',
   };
@@ -92,19 +97,40 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     live.hidden = capture.hidden = true;
   }
 
-  function clearAttempt() {
+  function clearMatch() {
+    match.hidden = true;
+    match.textContent = '';
+    confirm.disabled = true;
+    matchRow = matchedCatalog = null;
+    reviewedText = '';
+  }
+
+  function setCropping(active) {
+    cropping = active;
+    drag = area = null;
+    photo.classList.toggle('stock-code-cropping',active);
+    crop.textContent = active ? '取消框选' : '框选照片';
+    outline.hidden = true;
+    rescan.hidden = !active;
+    rescan.disabled = true;
+  }
+
+  function clearAttempt(keepPhoto=false) {
     generation++;
     stopCamera();
     if (worker) void worker.terminate().catch(()=>{});
     worker = undefined;
-    if (photoUrl) URL.revokeObjectURL(photoUrl);
-    photoUrl = undefined;
-    image.removeAttribute('src');
-    image.hidden = true;
-    reading.hidden = match.hidden = true;
-    reading.textContent = match.textContent = '';
-    confirm.disabled = true;
-    matchRow = matchedCatalog = null;
+    setCropping(false);
+    if (!keepPhoto) {
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = undefined;
+      image.removeAttribute('src');
+      photo.hidden = crop.hidden = true;
+    }
+    review.hidden = true;
+    reading.value = '';
+    selectionForClick = undefined;
+    clearMatch();
     return generation;
   }
 
@@ -150,16 +176,28 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     return canvas;
   }
 
-  async function recognize(canvas,turn) {
+  function showReading(text) {
+    reading.value = text;
+    reading.setSelectionRange(0,0);
+    review.hidden = false;
+    status.textContent = text ? '选中正确编号，再点「匹配基准」。' : '没读到清晰编号，可以框选照片或粘贴完整编号。';
+  }
+
+  async function recognize(canvas,turn,fullPhoto=canvas) {
     status.textContent = '正在准备离线识别…';
     let activeWorker;
     try {
       const blob = await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
       if (!current(turn)) return;
       if (!blob) throw Error('Could not read label image');
-      photoUrl = URL.createObjectURL(blob);
-      image.src = photoUrl;
-      image.hidden = false;
+      if (fullPhoto) {
+        const preview = fullPhoto===canvas ? blob : await new Promise(resolve=>fullPhoto.toBlob(resolve,'image/png'));
+        if (!current(turn)) return;
+        if (!preview) throw Error('Could not read label image');
+        photoUrl = URL.createObjectURL(preview);
+        image.src = photoUrl;
+        photo.hidden = crop.hidden = false;
+      }
       const tess = await loadStockOcrLibrary(vendor);
       if (!current(turn)) return;
       activeWorker = await new Promise((resolve,reject)=>{
@@ -175,29 +213,17 @@ function initStockCodeScanner(getCatalog,onConfirm) {
         return;
       }
       worker = activeWorker;
-      await activeWorker.setParameters({tessedit_pageseg_mode:tess.PSM.SINGLE_BLOCK});
+      await activeWorker.setParameters({tessedit_pageseg_mode:fullPhoto ? tess.PSM.SINGLE_BLOCK : tess.PSM.SINGLE_LINE});
       if (!current(turn)) return;
       status.textContent = '正在识别编号…';
       const {data} = await activeWorker.recognize(blob);
       if (!current(turn)) return;
-      const text = data.text.trim();
-      reading.hidden = !text;
-      reading.textContent = text ? '读到的编号\n'+text : '';
-      const catalog = getCatalog();
-      const result = matchStockCode(text,catalog);
-      if (result.status !== 'matched') {
-        status.textContent = messages[result.status];
-        return;
-      }
-      matchRow = result.row;
-      matchedCatalog = catalog;
-      match.textContent = [matchRow.name,matchRow.erp && 'ERP '+matchRow.erp,
-                           matchRow.partNo && 'Part No. '+matchRow.partNo].filter(Boolean).join('\n');
-      match.hidden = false;
-      status.textContent = '已找到唯一零件，请对照照片核对编号。';
-      confirm.disabled = false;
+      showReading(data.text.trim());
     } catch (error) {
-      if (current(turn)) status.textContent = '识别未完成。可以重拍，或联网加载识别资源后重试。';
+      if (current(turn)) {
+        showReading('');
+        status.textContent = '识别未完成。可以粘贴编号，或联网加载识别资源后重试。';
+      }
     } finally {
       if (activeWorker && worker===activeWorker) {
         worker = undefined;
@@ -214,7 +240,8 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     const left = (frame.left-shown.left+(video.videoWidth*scale-shown.width)/2)/scale;
     const top = (frame.top-shown.top+(video.videoHeight*scale-shown.height)/2)/scale;
     const canvas = labelCanvas(video,left,top,frame.width/scale,frame.height/scale);
-    void recognize(canvas,clearAttempt());
+    const fullPhoto = labelCanvas(video,0,0,video.videoWidth,video.videoHeight);
+    void recognize(canvas,clearAttempt(),fullPhoto);
   };
   fileInput.onchange = async ()=>{
     const selected = fileInput.files[0];
@@ -233,9 +260,100 @@ function initStockCodeScanner(getCatalog,onConfirm) {
       URL.revokeObjectURL(sourceUrl);
     }
   };
+  function chosenText() {
+    const selected = reading.value.slice(reading.selectionStart,reading.selectionEnd).trim();
+    return selected || reading.value.trim();
+  }
+  reading.addEventListener('pointerdown',()=>{
+    if (matchRow) {
+      clearMatch();
+      status.textContent = '选中正确编号，再点「匹配基准」。';
+    }
+  });
+  reading.addEventListener('input',()=>{
+    clearMatch();
+    status.textContent = '选中正确编号，再点「匹配基准」。';
+  });
+  lookup.onpointerdown = ()=>{selectionForClick=chosenText()};
+  lookup.onclick = ()=>{
+    const selected = selectionForClick ?? chosenText();
+    selectionForClick = undefined;
+    clearMatch();
+    const catalog = getCatalog();
+    const result = /[\r\n]/.test(selected) ? {status:'multipleLines'} : matchStockCode(selected,catalog);
+    if (result.status !== 'matched') {
+      status.textContent = messages[result.status];
+      return;
+    }
+    matchRow = result.row;
+    matchedCatalog = catalog;
+    reviewedText = reading.value;
+    match.textContent = ['所选编号 '+selected,matchRow.name,matchRow.erp && 'ERP '+matchRow.erp,
+                         matchRow.partNo && 'Part No. '+matchRow.partNo].filter(Boolean).join('\n');
+    match.hidden = false;
+    status.textContent = '找到唯一匹配，请核对后确认。';
+    confirm.disabled = false;
+  };
+
+  function pointInPhoto(event) {
+    const rect = image.getBoundingClientRect();
+    const clamp = value=>Math.min(1,Math.max(0,value));
+    return {x:clamp((event.clientX-rect.left)/rect.width),y:clamp((event.clientY-rect.top)/rect.height)};
+  }
+  function drawArea() {
+    if (!area || !cropping) return;
+    const parent = photo.getBoundingClientRect(), rect = image.getBoundingClientRect();
+    outline.style.left = rect.left-parent.left+area.x*rect.width+'px';
+    outline.style.top = rect.top-parent.top+area.y*rect.height+'px';
+    outline.style.width = area.width*rect.width+'px';
+    outline.style.height = area.height*rect.height+'px';
+    outline.hidden = false;
+    rescan.disabled = area.width*image.naturalWidth<8 || area.height*image.naturalHeight<8;
+  }
+  crop.onclick = ()=>{
+    if (!image.complete || !image.naturalWidth) return;
+    setCropping(!cropping);
+    if (cropping) {
+      clearMatch();
+      status.textContent = '在照片上拖出包含完整编号的方框。';
+    } else {
+      status.textContent = '选中正确编号，再点「匹配基准」。';
+    }
+  };
+  photo.addEventListener('pointerdown',event=>{
+    if (!cropping || !event.isPrimary || event.button!==0) return;
+    event.preventDefault();
+    photo.setPointerCapture(event.pointerId);
+    drag = {id:event.pointerId,...pointInPhoto(event)};
+    area = null;
+    outline.hidden = rescan.disabled = true;
+  });
+  function moveArea(event) {
+    if (drag?.id!==event.pointerId) return;
+    const point = pointInPhoto(event);
+    area = {x:Math.min(drag.x,point.x),y:Math.min(drag.y,point.y),
+            width:Math.abs(drag.x-point.x),height:Math.abs(drag.y-point.y)};
+    drawArea();
+  }
+  photo.addEventListener('pointermove',moveArea);
+  photo.addEventListener('pointerup',event=>{
+    moveArea(event);
+    drag = null;
+  });
+  photo.addEventListener('pointercancel',()=>{
+    drag = area = null;
+    outline.hidden = rescan.disabled = true;
+  });
+  window.addEventListener('resize',drawArea);
+  rescan.onclick = ()=>{
+    if (rescan.disabled || !area) return;
+    const width = image.naturalWidth, height = image.naturalHeight;
+    const canvas = labelCanvas(image,area.x*width,area.y*height,area.width*width,area.height*height);
+    void recognize(canvas,clearAttempt(true),null);
+  };
   camera.onclick = ()=>void startCamera();
   confirm.onclick = ()=>{
-    if (!matchRow || !dialog.open || confirm.disabled) return;
+    if (!matchRow || !dialog.open || confirm.disabled || reading.value!==reviewedText) return;
     if (getCatalog() !== matchedCatalog) {
       clearAttempt();
       status.textContent = '参考基准已更新，请重新扫描。';
