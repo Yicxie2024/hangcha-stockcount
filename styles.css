@@ -249,6 +249,22 @@ body.undo-visible #toast{bottom:calc(146px + env(safe-area-inset-bottom,0px))}
   overflow: hidden;
 }
 .lookup-dialog[open] { display: flex; flex-direction: column; }
+.count-scope > label { margin-top:0; font-size:16px; }
+.count-scope-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.count-scope-actions .tiny { min-height:44px; margin-left:auto; flex:none; }
+.count-scope-actions .tiny:disabled { opacity:.5; }
+.count-progress {
+ position:sticky; top:66px; z-index:4; display:block; width:100%; min-height:44px; margin:0 0 8px;
+ padding:8px 12px; border:1px solid #d5e0eb; border-radius:11px;
+ background:#f6f9fc; color:#15324e; font:inherit; font-size:.8rem; cursor:pointer;
+}
+.count-progress[hidden] { display:none; }
+.count-progress-line { display:flex; justify-content:space-between; align-items:center; text-align:left; font-weight:680; }
+.count-progress-track { display:block; height:5px; background:#dce6ef; border-radius:9px; overflow:hidden; margin-top:5px; }
+.count-progress-track > span { display:block; height:100%; background:#287dc8; }
+.count-progress-remaining { overflow:auto; min-height:0; padding-top:8px; overflow-wrap:anywhere; }
+.count-progress-remaining section { padding:10px 0; border-top:1px solid #dce6ef; }
+.count-progress-remaining p { margin:0; line-height:1.55; }
 .lookup-dialog::backdrop { background: #102b46a8; }
 .lookup-header, .lookup-input, .lookup-result-header { display: flex; align-items: center; gap: 8px; }
 .lookup-header, .lookup-result-header { justify-content: space-between; }
