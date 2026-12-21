@@ -208,6 +208,77 @@ function loadStockOcrLibrary(base) {
   return stockOcrLibrary;
 }
 
+function stockCodeDeskewAngle(source) {
+  const sample = document.createElement('canvas');
+  const scale = Math.min(1,320/Math.max(source.width,source.height));
+  sample.width = Math.max(1,Math.round(source.width*scale));
+  sample.height = Math.max(1,Math.round(source.height*scale));
+  const {width,height} = sample;
+  const context = sample.getContext('2d',{willReadFrequently:true});
+  context.drawImage(source,0,0,width,height);
+  const pixels = context.getImageData(0,0,width,height).data;
+  const gray = new Uint8Array(width*height);
+  let total = 0;
+  for (let i=0;i<gray.length;i++) {
+    gray[i] = Math.round(pixels[i*4]*.299+pixels[i*4+1]*.587+pixels[i*4+2]*.114);
+    total += gray[i];
+  }
+  const ink = [];
+  const threshold = Math.min(205,total/gray.length-30);
+  for (let y=2;y<height-2;y++) {
+    for (let x=2;x<width-2;x++) {
+      if (gray[y*width+x]<threshold) ink.push({x:x-width/2,y});
+    }
+  }
+  if (ink.length<24) return 0;
+
+  // Straight text forms concentrated horizontal bands after the right rotation.
+  const pad = Math.ceil(width/6);
+  function score(angle) {
+    const counts = new Uint32Array(height+pad*2);
+    const slope = Math.tan(angle*Math.PI/180);
+    for (const {x,y} of ink) counts[Math.round(y+x*slope)+pad]++;
+    return counts.reduce((sum,count)=>sum+count*count,0);
+  }
+  const straightScore = score(0);
+  let bestAngle = 0, bestScore = straightScore*1.1;
+  for (let angle=-14;angle<=14;angle+=2) {
+    if (!angle) continue;
+    const quality = score(angle);
+    if (quality>bestScore) {
+      bestScore = quality;
+      bestAngle = angle;
+    }
+  }
+  return bestAngle*Math.PI/180;
+}
+
+function prepareStockCodeCrop(source,angle) {
+  const scale = Math.min(2.5,Math.max(1,90/source.height),1600/Math.max(source.width,source.height));
+  const width = source.width*scale, height = source.height*scale;
+  const sine = Math.abs(Math.sin(angle)), cosine = Math.cos(angle);
+  const border = Math.max(12,Math.min(28,Math.round(height*.18)));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(width*cosine+height*sine)+border*2;
+  canvas.height = Math.ceil(width*sine+height*cosine)+border*2;
+  const context = canvas.getContext('2d',{alpha:false});
+  context.fillStyle = '#fff';
+  context.fillRect(0,0,canvas.width,canvas.height);
+  context.translate(canvas.width/2,canvas.height/2);
+  context.rotate(angle);
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(source,-width/2,-height/2,width,height);
+  return canvas;
+}
+
+function cropReadingMatchesCatalog(text,catalog) {
+  const index = stockCodeIndex(catalog);
+  return text.split(/\r?\n/).some(line=>
+    matchStockCode(line,catalog).status==='matched' ||
+    [...line.matchAll(stockCodeWord)].some(([word])=>
+      word.length>=4 && index.either.get(stockCodeText(word))?.size===1));
+}
+
 function initStockCodePhotoCrop(onRescan) {
   const dialog = document.getElementById('stockCodeCropDialog');
   const find = id=>dialog.querySelector('#'+id);
@@ -216,7 +287,8 @@ function initStockCodePhotoCrop(onRescan) {
   const zoomIn = find('stockCodeZoomIn'), zoomOut = find('stockCodeZoomOut'), zoomLevel = find('stockCodeZoomLevel');
   const pan = find('stockCodePan'), hint = find('stockCodeCropHint'), rescan = find('stockCodeRescan');
   const clamp = (value,min,max)=>Math.min(max,Math.max(min,value));
-  let photoSize, placement, area, drag, rescanTouch;
+  const pointers = new Map();
+  let photoSize, photoSource, placement, area, drag, pinch, rescanTouch;
   let zoom = 1, centerX = .5, centerY = .5, panning = false;
 
   function layout() {
@@ -230,7 +302,7 @@ function initStockCodePhotoCrop(onRescan) {
     const left = offset(viewportWidth,width,centerX), top = offset(viewportHeight,height,centerY);
     centerX = (viewportWidth/2-left)/width;
     centerY = (viewportHeight/2-top)/height;
-    placement = {width,height};
+    placement = {width,height,left,top,viewportWidth,viewportHeight,fit};
     Object.assign(frame.style,{width:width+'px',height:height+'px',transform:'translate('+left+'px,'+top+'px)'});
   }
 
@@ -242,7 +314,7 @@ function initStockCodePhotoCrop(onRescan) {
       outline.style.width = area.width*100+'%';
       outline.style.height = area.height*100+'%';
     }
-    rescan.disabled = Boolean(drag) || outline.hidden ||
+    rescan.disabled = pointers.size>0 || outline.hidden ||
       area.width*photoSize.width<8 || area.height*photoSize.height<8;
   }
 
@@ -250,68 +322,135 @@ function initStockCodePhotoCrop(onRescan) {
     panning = active;
     surface.toggleAttribute('data-panning',active);
     pan.setAttribute('aria-pressed',String(active));
-    hint.textContent = active ? '拖动照片，再点「移动照片」继续框选。' : '拖出方框，圈住完整编号。';
+    hint.textContent = active ? '拖动照片，再点「移动照片」继续框选。'
+      : '双指缩放或移动照片。单指画框，拖框内或四角调整。';
   }
 
   function setZoom(level) {
-    if (level>1 && zoom===1 && area) {
-      centerX = area.x+area.width/2;
-      centerY = area.y+area.height/2;
-    }
-    zoom = level;
-    zoomLevel.value = zoom+'×';
+    zoom = clamp(level,1,4);
+    zoomLevel.value = Number(zoom.toFixed(1))+'×';
     zoomOut.disabled = pan.disabled = zoom===1;
     zoomIn.disabled = zoom===4;
     if (zoom===1) setPanning(false);
     layout();
   }
 
-  function pointInPhoto(event) {
-    const rect = frame.getBoundingClientRect();
-    return {x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height};
+  function stepZoom(change) {
+    if (change>0 && zoom===1 && area) {
+      centerX = area.x+area.width/2;
+      centerY = area.y+area.height/2;
+    }
+    setZoom(zoom+change);
   }
 
-  function move(event) {
-    if (drag?.id!==event.pointerId) return;
-    if (drag.pan) {
-      centerX = drag.centerX-(event.clientX-drag.clientX)/placement.width;
-      centerY = drag.centerY-(event.clientY-drag.clientY)/placement.height;
-      layout();
-      return;
+  function surfacePoint(event) {
+    const rect = surface.getBoundingClientRect();
+    return {x:event.clientX-rect.left,y:event.clientY-rect.top};
+  }
+
+  function pointInPhoto(point) {
+    return {x:(point.x-placement.left)/placement.width,y:(point.y-placement.top)/placement.height};
+  }
+
+  function hitCorner(point) {
+    if (!area?.width || !area.height) return;
+    const right = area.x+area.width, bottom = area.y+area.height;
+    let nearest, distance = 24;
+    for (const [x,otherX] of [[area.x,right],[right,area.x]]) {
+      for (const [y,otherY] of [[area.y,bottom],[bottom,area.y]]) {
+        const gap = Math.hypot((x-point.x)*placement.width,(y-point.y)*placement.height);
+        if (gap>=distance) continue;
+        distance = gap;
+        nearest = {x,y,otherX,otherY};
+      }
     }
-    const point = pointInPhoto(event);
-    const x = clamp(point.x,0,1), y = clamp(point.y,0,1);
-    area = {x:Math.min(drag.x,x),y:Math.min(drag.y,y),
-            width:Math.abs(drag.x-x),height:Math.abs(drag.y-y)};
-    drawArea();
+    return nearest;
+  }
+
+  function touchGeometry() {
+    const [a,b] = pointers.values();
+    return {middle:{x:(a.x+b.x)/2,y:(a.y+b.y)/2},distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
   }
 
   surface.addEventListener('pointerdown',event=>{
-    if (!event.isPrimary || event.button!==0 || !placement) return;
-    const point = pointInPhoto(event);
-    if (!panning && (point.x<0 || point.x>1 || point.y<0 || point.y>1)) return;
+    if (event.button!==0 || !placement || pointers.size>=2 ||
+        (pointers.size===1 && event.pointerType!=='touch')) return;
+    const local = surfacePoint(event);
+    pointers.set(event.pointerId,local);
     surface.setPointerCapture(event.pointerId);
-    drag = {id:event.pointerId,pan:panning,previous:area,...point,
-            clientX:event.clientX,clientY:event.clientY,centerX,centerY};
-    if (!panning) area = undefined;
+    if (pointers.size===2) {
+      if (drag) area = drag.previous;
+      drag = undefined;
+      const {middle,distance} = touchGeometry();
+      pinch = {distance,zoom,anchor:pointInPhoto(middle)};
+    } else {
+      const point = pointInPhoto(local);
+      const corner = panning ? undefined : hitCorner(point);
+      const inside = area && point.x>=area.x && point.x<=area.x+area.width &&
+                             point.y>=area.y && point.y<=area.y+area.height;
+      if (panning || corner || (point.x>=0 && point.x<=1 && point.y>=0 && point.y<=1)) {
+        const mode = panning ? 'pan' : corner ? 'resize' : inside ? 'move' : 'draw';
+        drag = {local,point,corner,mode,centerX,centerY,previous:area};
+      }
+    }
     drawArea();
   });
+
+  function move(event) {
+    if (!pointers.has(event.pointerId)) return;
+    const local = surfacePoint(event);
+    pointers.set(event.pointerId,local);
+    if (pinch) {
+      const {middle,distance} = touchGeometry();
+      const level = clamp(pinch.zoom*distance/pinch.distance,1,4);
+      centerX = pinch.anchor.x+(placement.viewportWidth/2-middle.x)/(photoSize.width*placement.fit*level);
+      centerY = pinch.anchor.y+(placement.viewportHeight/2-middle.y)/(photoSize.height*placement.fit*level);
+      setZoom(level);
+      return;
+    }
+    if (!drag) return;
+    if (drag.mode==='pan') {
+      centerX = drag.centerX-(local.x-drag.local.x)/placement.width;
+      centerY = drag.centerY-(local.y-drag.local.y)/placement.height;
+      layout();
+      return;
+    }
+    const point = pointInPhoto(local);
+    const dx = point.x-drag.point.x, dy = point.y-drag.point.y;
+    if (drag.mode==='move') {
+      const {x,y,width,height} = drag.previous;
+      area = {x:clamp(x+dx,0,1-width),y:clamp(y+dy,0,1-height),width,height};
+    } else {
+      const {corner} = drag;
+      const startX = corner ? corner.otherX : drag.point.x, startY = corner ? corner.otherY : drag.point.y;
+      const x = clamp(corner ? corner.x+dx : point.x,0,1);
+      const y = clamp(corner ? corner.y+dy : point.y,0,1);
+      // A tap outside the box gives the next drag a clean start without erasing the selection.
+      if (x===startX && y===startY && drag.mode==='draw') return;
+      area = {x:Math.min(startX,x),y:Math.min(startY,y),width:Math.abs(startX-x),height:Math.abs(startY-y)};
+    }
+    drawArea();
+  }
+
   surface.addEventListener('pointermove',move);
   surface.addEventListener('pointerup',event=>{
-    if (drag?.id!==event.pointerId) return;
+    if (!pointers.has(event.pointerId)) return;
     move(event);
-    drag = undefined;
+    pointers.delete(event.pointerId);
+    drag = pinch = undefined;
     drawArea();
   });
-  surface.addEventListener('lostpointercapture',event=>{
-    if (drag?.id!==event.pointerId) return;
-    area = drag.previous;
-    drag = undefined;
+  function cancelPointer(event) {
+    if (!pointers.delete(event.pointerId)) return;
+    if (drag) area = drag.previous;
+    drag = pinch = undefined;
     drawArea();
-  });
+  }
+  surface.addEventListener('pointercancel',cancelPointer);
+  surface.addEventListener('lostpointercapture',cancelPointer);
   new ResizeObserver(layout).observe(surface);
-  zoomIn.onclick = ()=>setZoom(zoom+1);
-  zoomOut.onclick = ()=>setZoom(zoom-1);
+  zoomIn.onclick = ()=>stepZoom(1);
+  zoomOut.onclick = ()=>stepZoom(-1);
   pan.onclick = ()=>setPanning(!panning);
   function rescanArea() {
     if (!dialog.open || rescan.disabled || !area) return;
@@ -336,18 +475,26 @@ function initStockCodePhotoCrop(onRescan) {
   dialog.addEventListener('close',()=>{
     if (dialog.open) return;
     image.removeAttribute('src');
-    drag = area = photoSize = placement = rescanTouch = undefined;
+    pointers.clear();
+    drag = pinch = placement = rescanTouch = undefined;
   });
 
   return {
     open(source) {
       if (dialog.open || !source.naturalWidth) return;
-      photoSize = {width:source.naturalWidth,height:source.naturalHeight};
-      centerX = centerY = .5;
-      drag = area = undefined;
+      pointers.clear();
+      drag = pinch = undefined;
+      if (source.src!==photoSource) {
+        photoSource = source.src;
+        photoSize = {width:source.naturalWidth,height:source.naturalHeight};
+        centerX = centerY = .5;
+        zoom = 1;
+        area = undefined;
+      }
       image.src = source.src;
       dialog.showModal();
-      setZoom(1);
+      setPanning(false);
+      setZoom(zoom);
       drawArea();
     },
     close() {
@@ -376,7 +523,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   const photoCrop = initStockCodePhotoCrop(area=>{
     const width = image.naturalWidth, height = image.naturalHeight;
     const canvas = labelCanvas(image,area.x*width,area.y*height,area.width*width,area.height*height);
-    void recognize(canvas,clearAttempt(true),{preview:null,singleLine:true});
+    void recognize(canvas,clearAttempt(true),{preview:null,cropped:true});
   });
   const resetSelection = initStockCodeTextSelection(
     transcript,find('stockCodeTextHighlight'),[find('stockCodeTextStart'),find('stockCodeTextEnd')],
@@ -492,11 +639,13 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     status.textContent = text ? '' : '未读到文字。可框选照片重读，或更正编号。';
   }
 
-  async function recognize(canvas,turn,{preview=canvas,singleLine=false}={}) {
+  async function recognize(canvas,turn,{preview=canvas,cropped=false}={}) {
     status.textContent = '正在准备离线识别…';
     let activeWorker;
     try {
-      const blob = await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      const angle = cropped ? stockCodeDeskewAngle(canvas) : 0;
+      const input = cropped ? prepareStockCodeCrop(canvas,angle) : canvas;
+      const blob = await new Promise(resolve=>input.toBlob(resolve,'image/png'));
       if (!current(turn)) return;
       if (!blob) throw Error('Could not read label image');
       if (preview) {
@@ -520,11 +669,23 @@ function initStockCodeScanner(getCatalog,onConfirm) {
         return;
       }
       worker = activeWorker;
-      await activeWorker.setParameters({tessedit_pageseg_mode:singleLine ? tess.PSM.SINGLE_LINE : tess.PSM.SINGLE_BLOCK});
+      await activeWorker.setParameters({tessedit_pageseg_mode:cropped ? tess.PSM.SINGLE_LINE : tess.PSM.SINGLE_BLOCK});
       if (!current(turn)) return;
-      status.textContent = '正在识别编号…';
-      const {data} = await activeWorker.recognize(blob);
+      status.textContent = cropped ? '正在识别框选区域…' : '正在识别编号…';
+      let {data} = await activeWorker.recognize(blob);
       if (!current(turn)) return;
+      if (cropped && !cropReadingMatchesCatalog(data.text,getCatalog())) {
+        try {
+          await activeWorker.setParameters({tessedit_pageseg_mode:angle ? tess.PSM.SINGLE_LINE : tess.PSM.RAW_LINE});
+          if (!current(turn)) return;
+          const {data:retry} = await activeWorker.recognize(angle ? prepareStockCodeCrop(canvas,0) : blob);
+          if (cropReadingMatchesCatalog(retry.text,getCatalog()) ||
+              (retry.text.trim() && (!data.text.trim() || retry.confidence>data.confidence))) data = retry;
+        } catch {
+          // A failed retry still leaves the first reading available for review.
+        }
+        if (!current(turn)) return;
+      }
       showReading(data.text.trim());
     } catch (error) {
       if (current(turn)) {
