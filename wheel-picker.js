@@ -63,7 +63,7 @@ function countWheel(label,onSelect){
   wheel.setAttribute('aria-valuemin','0');wheel.setAttribute('aria-valuemax',String(values.length-1));
   wheel.setAttribute('aria-valuenow',String(selected));wheel.setAttribute('aria-valuetext',buttons[selected].textContent);
  }
- return {wrap,sync,settle,recenter:()=>{wheel.scrollTop=selected*rowHeight}};
+ return {wrap,sync,settle};
 }
 
 function setWheelLocation(field,value){
@@ -105,18 +105,16 @@ function renderWheelWorkspace(host){
   const wrap=element('section',{class:'wheel-location panel','aria-label':'库位转轮'});
   const wheels=element('div',{class:'wheel-grid'});
   const extra=element('details',{class:'wheel-fine'});
-  extra.open=Boolean(form.partition||form.suffix);
-  extra.append(element('summary',{},'更细库位'));
-  const fine=element('div',{class:'wheel-fine-fields'});
+  extra.open=Boolean(form.suffix);
+  extra.append(element('summary',{},'库位备注号'));
   const fallback=element('label',{class:'wheel-floor'},'未选高度 · 物理楼层');
   const floorSelect=element('select',{'aria-label':'短库位物理楼层'});
   for(const n of [0,1,2,3])floorSelect.append(element('option',{value:String(n)},n?`${n}F`:'请选择'));
   fallback.append(floorSelect);
   floorSelect.addEventListener('change',()=>{form.floor=Number(floorSelect.value);update()});
-  const suffixLabel=element('label',{},'库位备注号');
-  const suffix=element('input',{type:'text',placeholder:'选填',autocapitalize:'characters',autocomplete:'off','data-draft-field':'suffix'});
+  const suffix=element('input',{type:'text','aria-label':'库位备注号',autocapitalize:'characters',autocomplete:'off','data-draft-field':'suffix'});
   suffix.value=form.suffix||'';
-  suffixLabel.append(suffix);
+  extra.append(suffix);
   suffix.addEventListener('input',()=>{form.suffix=suffix.value.trim().toUpperCase();update()});
   const defs=[['col','列',()=>['',...'ABCDEFGHIJKLMNOP']],['row','货架号',()=>['',...Array.from({length:maxShelfRow(form.col)},(_,i)=>pad2(i+1))]],
    ['level','高度',()=>['',...Array.from({length:12},(_,i)=>pad2(i+1))]],['slot','箱号',()=>['',...BOX_NUMBERS]],['partition','箱层',()=>['','I','II','III']]];
@@ -126,15 +124,14 @@ function renderWheelWorkspace(host){
    fallback.hidden=Boolean(form.level)||!form.col;
    floorSelect.value=String(Number(form.floor)||0);
    suffix.disabled=!form.partition;
+   suffix.placeholder=form.partition?'选填':'选择箱层后填写';
    if(suffix.value.trim().toUpperCase()!==form.suffix)suffix.value=form.suffix;
   }
   for(const [key,label] of defs){
    const control=countWheel(label,value=>{setWheelLocation(key,value);sync();update()});
    controls.push(control);
-   (key==='partition'?fine:wheels).append(control.wrap);
+   wheels.append(control.wrap);
   }
-  fine.append(suffixLabel);extra.append(fine);
-  extra.addEventListener('toggle',()=>{if(extra.open&&form.partition)controls[4].recenter()});
   wrap.append(wheels,fallback,extra);host.append(wrap);
   sync();
  }
