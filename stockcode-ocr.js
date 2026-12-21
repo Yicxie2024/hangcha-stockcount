@@ -5,6 +5,7 @@ const stockCodeIndexes = new WeakMap();
 const stockCodeLabel = /^(ERP(?:[ .-]*(?:NO\.?|NUMBER))?|PART[ .-]*NO\.?)(?=\s|[:#]|$)\s*[:#]?\s*(.*)$/;
 const stockCodeText = value=>catalogSearchText(value).replace(/[‐‑‒–—―]/g,'-');
 const stockCodeWord = /[\p{L}\p{N}]+(?:[.．\/_＿／‐‑‒–—―－-]+[\p{L}\p{N}]+)*[.．]?/gu;
+const stockCodeOtherLabel = /^[^\p{L}\p{N}]*(?:(?:YOUR\s+|CUSTOMER\s+)?ORDER\s+(?:NO|NUMBER)\b|ORDERED\s+BY\b|LO[CK]ATI(?:ES?|ONS?)\b|SHIPPING\s+COST\b)/u;
 
 function stockCodeIndex(catalog) {
   if (stockCodeIndexes.has(catalog)) return stockCodeIndexes.get(catalog);
@@ -51,6 +52,28 @@ function matchStockCode(text,catalog) {
   const [identity,row] = hits[0].entries().next().value;
   if (hits.some(hit=>!hit.has(identity))) return {status:'conflict'};
   return {status:'matched',row};
+}
+
+function matchLiveStockCode(text,catalog) {
+  const lines = String(text || '').split(/\r?\n/).map(stockCodeText).filter(Boolean);
+  if (lines.length!==1 || stockCodeOtherLabel.test(lines[0])) return null;
+  const [line] = lines;
+  const exact = matchStockCode(line,catalog);
+  if (exact.status==='matched') return exact.row;
+  if (exact.status!=='unknown' || stockCodeLabel.test(line)) return null;
+
+  // A description can share the line with a code. Consider whole tokens only.
+  const index = stockCodeIndex(catalog);
+  const rows = new Set();
+  for (const word of line.split(/\s+/)) {
+    const code = word.replace(/^[([]+|[\]),;]+$/g,'');
+    if (code.length<4 || !/\d/.test(code)) continue;
+    const hits = index.either.get(code);
+    if (!hits) continue;
+    if (hits.size!==1) return null;
+    rows.add(hits.values().next().value);
+  }
+  return rows.size===1 ? rows.values().next().value : null;
 }
 
 function initStockCodeTextSelection(text,highlight,handles,onSelect) {
@@ -206,6 +229,53 @@ function loadStockOcrLibrary(base) {
     }).catch(error=>{stockOcrLibrary=undefined;throw error});
   }
   return stockOcrLibrary;
+}
+
+function createStockOcrWorker(tess,base) {
+  return new Promise((resolve,reject)=>{
+    tess.createWorker('eng',1,{
+      workerPath:new URL('worker.min.js',base).href,
+      corePath:new URL('tesseract-core-lstm.wasm.js',base).href,
+      langPath:base.href.replace(/\/$/,''),
+      workerBlobURL:false,cacheMethod:'none',errorHandler:reject,
+    }).then(resolve,reject);
+  });
+}
+
+function waitForLiveOcr(operation,signal) {
+  // Tesseract terminates its worker without settling a running recognition.
+  return new Promise((resolve,reject)=>{
+    const stop = ()=>resolve(undefined);
+    signal.addEventListener('abort',stop,{once:true});
+    operation.then(value=>{
+      signal.removeEventListener('abort',stop);
+      resolve(value);
+    },error=>{
+      signal.removeEventListener('abort',stop);
+      reject(error);
+    });
+    if (signal.aborted) stop();
+  });
+}
+
+function bindStockCodeAction(button,activate) {
+  button.onclick = activate;
+  // Some touch browsers suppress the click after a captured drag.
+  let touch;
+  button.addEventListener('touchstart',event=>{
+    touch = !button.disabled && event.touches.length===1 ? event.changedTouches[0] : undefined;
+  },{passive:true});
+  button.addEventListener('touchend',event=>{
+    const start = touch, end = event.changedTouches[0];
+    touch = undefined;
+    if (button.disabled || event.touches.length || !start || !end || start.identifier!==end.identifier ||
+        Math.hypot(start.clientX-end.clientX,start.clientY-end.clientY)>10) return;
+    const bounds = button.getBoundingClientRect();
+    if (end.clientX<bounds.left || end.clientX>bounds.right || end.clientY<bounds.top || end.clientY>bounds.bottom) return;
+    event.preventDefault();
+    activate();
+  },{passive:false});
+  button.addEventListener('touchcancel',()=>{touch=undefined});
 }
 
 function stockCodeDeskewAngle(source) {
@@ -376,7 +446,7 @@ function initStockCodePhotoCrop(onRescan) {
   const pan = find('stockCodePan'), hint = find('stockCodeCropHint'), rescan = find('stockCodeRescan');
   const clamp = (value,min,max)=>Math.min(max,Math.max(min,value));
   const pointers = new Map();
-  let photoSize, photoSource, placement, selection, drag, pinch, rescanTouch;
+  let photoSize, photoSource, placement, selection, drag, pinch;
   let zoom = 1, centerX = .5, centerY = .5, panning = false;
 
   function layout() {
@@ -553,31 +623,17 @@ function initStockCodePhotoCrop(onRescan) {
   zoomIn.onclick = ()=>stepZoom(1);
   zoomOut.onclick = ()=>stepZoom(-1);
   pan.onclick = ()=>setPanning(!panning);
-  function rescanArea() {
+  bindStockCodeAction(rescan,()=>{
     if (!dialog.open || rescan.disabled || !selection) return;
     const selected = selection;
     dialog.close();
     onRescan(selected);
-  }
-  rescan.onclick = rescanArea;
-  // Some touch browsers suppress the click immediately after a captured drag.
-  rescan.addEventListener('touchstart',event=>{
-    rescanTouch = event.touches.length===1 ? event.changedTouches[0] : undefined;
-  },{passive:true});
-  rescan.addEventListener('touchend',event=>{
-    const start = rescanTouch, end = event.changedTouches[0];
-    rescanTouch = undefined;
-    if (!start || !end || start.identifier!==end.identifier ||
-        Math.hypot(start.clientX-end.clientX,start.clientY-end.clientY)>10) return;
-    event.preventDefault();
-    rescanArea();
-  },{passive:false});
-  rescan.addEventListener('touchcancel',()=>{rescanTouch=undefined});
+  });
   dialog.addEventListener('close',()=>{
     if (dialog.open) return;
     image.removeAttribute('src');
     pointers.clear();
-    drag = pinch = placement = rescanTouch = undefined;
+    drag = pinch = placement = undefined;
   });
 
   return {
@@ -615,7 +671,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   const photo = find('stockCodePhoto'), crop = find('stockCodeCrop');
   const confirm = find('stockCodeConfirm'), camera = find('stockCodeCamera'), capture = find('stockCodeCapture');
   const vendor = new URL('vendor/ocr/',document.baseURI);
-  let stream, worker, photoUrl, matchedCatalog;
+  let stream, worker, liveScan, photoUrl, matchedCatalog;
   let selectionForClick;
   let matchRow = null, reviewedText = '';
   let generation = 0;
@@ -652,11 +708,21 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     conflict:'读出的编号对应不同零件，请分别扫描核对。',
   };
 
+  function stopLiveScan() {
+    if (!liveScan) return;
+    const scan = liveScan;
+    liveScan = undefined;
+    scan.controller.abort();
+    if (scan.worker) void scan.worker.terminate().catch(()=>{});
+  }
+
   function stopCamera() {
+    stopLiveScan();
     stream?.getTracks().forEach(track=>track.stop());
     stream = undefined;
     video.srcObject = null;
     live.hidden = capture.hidden = true;
+    camera.hidden = false;
   }
 
   function clearMatch() {
@@ -676,6 +742,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
   function clearAttempt(keepPhoto=false) {
     generation++;
     stopCamera();
+    camera.textContent = '打开相机';
     if (worker) void worker.terminate().catch(()=>{});
     worker = undefined;
     photoCrop.close();
@@ -708,15 +775,22 @@ function initStockCodeScanner(getCatalog,onConfirm) {
       });
       if (!current(turn) || document.hidden) {
         opened.getTracks().forEach(track=>track.stop());
+        if (current(turn)) status.textContent = '相机已暂停，可以重新打开。';
         return;
       }
       stream = opened;
       video.srcObject = stream;
       live.hidden = false;
+      opened.getVideoTracks()[0]?.addEventListener('ended',()=>{
+        if (!current(turn) || stream!==opened) return;
+        stopCamera();
+        status.textContent = '相机已断开，可以重新打开。';
+      },{once:true});
       await video.play();
       if (!current(turn) || !stream) return;
       capture.hidden = false;
-      status.textContent = '将一行 ERP 或 Part No. 对准框内，再按拍照识别。';
+      camera.hidden = true;
+      void recognizeLive(turn,opened);
     } catch (error) {
       if (!current(turn)) return;
       stopCamera();
@@ -725,8 +799,68 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     }
   }
 
-  function labelCanvas(source,x,y,width,height) {
-    const scale = Math.min(1,1600/Math.max(width,height));
+  async function recognizeLive(turn,opened) {
+    const scan = {controller:new AbortController()};
+    liveScan = scan;
+    const {signal} = scan.controller;
+    const active = ()=>liveScan===scan && current(turn) && stream===opened && !document.hidden;
+    const aiming = '将一行 ERP 或 Part No. 对准框内。';
+    const showStatus = text=>{if (status.textContent!==text) status.textContent=text};
+    showStatus('正在准备实时识别…');
+    let previousRow, previousCatalog, lastVideoTime = -1;
+    try {
+      const tess = await waitForLiveOcr(loadStockOcrLibrary(vendor),signal);
+      if (!active()) return;
+      const liveWorker = await waitForLiveOcr(createStockOcrWorker(tess,vendor).then(openedWorker=>{
+        if (!active()) {
+          void openedWorker.terminate().catch(()=>{});
+          return;
+        }
+        scan.worker = openedWorker;
+        return openedWorker;
+      }),signal);
+      if (!active()) return;
+      await waitForLiveOcr(liveWorker.setParameters({tessedit_pageseg_mode:tess.PSM.SINGLE_LINE}),signal);
+      if (!active()) return;
+      showStatus(aiming);
+      while (active()) {
+        const started = performance.now();
+        if (video.readyState>=2 && video.currentTime>lastVideoTime && video.videoWidth && video.videoHeight) {
+          lastVideoTime = video.currentTime;
+          // Keep the full frame only while checking a possible second match.
+          const preview = previousRow ? labelCanvas(video,0,0,video.videoWidth,video.videoHeight) : null;
+          const frame = cameraGuideCanvas(preview || video,960);
+          const result = await waitForLiveOcr(liveWorker.recognize(frame),signal);
+          if (!active()) return;
+          const catalog = getCatalog();
+          const row = matchLiveStockCode(result.data.text,catalog);
+          if (row && row===previousRow && catalog===previousCatalog) {
+            const blob = await new Promise(resolve=>preview.toBlob(resolve,'image/png'));
+            if (!active()) return;
+            if (!blob) throw Error('Could not read the matched frame');
+            stopCamera();
+            showPhoto(URL.createObjectURL(blob));
+            camera.textContent = '继续扫描';
+            showMatch(row,catalog);
+            showStatus('连续匹配到同一零件，请核对后确认。');
+            return;
+          }
+          previousRow = row;
+          previousCatalog = catalog;
+          showStatus(row ? '正在复核编号…' : aiming);
+        }
+        // Let each frame finish before scheduling the next one.
+        await new Promise(resolve=>setTimeout(resolve,Math.max(120,850-(performance.now()-started))));
+      }
+    } catch {
+      if (active()) showStatus('实时识别未能完成，可以拍照识别或选择标签照片。');
+    } finally {
+      if (liveScan===scan) stopLiveScan();
+    }
+  }
+
+  function labelCanvas(source,x,y,width,height,maxSide=1600) {
+    const scale = Math.min(1,maxSide/Math.max(width,height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1,Math.round(width*scale));
     canvas.height = Math.max(1,Math.round(height*scale));
@@ -735,6 +869,17 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     context.fillRect(0,0,canvas.width,canvas.height);
     context.drawImage(source,x,y,width,height,0,0,canvas.width,canvas.height);
     return canvas;
+  }
+
+  function cameraGuideCanvas(source=video,maxSide=1600) {
+    const frame = guide.getBoundingClientRect(), shown = video.getBoundingClientRect();
+    // The preview uses object-fit: cover. Map the visible guide to the camera frame.
+    const scale = Math.max(shown.width/video.videoWidth,shown.height/video.videoHeight);
+    const left = (frame.left-shown.left+(video.videoWidth*scale-shown.width)/2)/scale;
+    const top = (frame.top-shown.top+(video.videoHeight*scale-shown.height)/2)/scale;
+    const xRatio = source===video ? 1 : source.width/video.videoWidth;
+    const yRatio = source===video ? 1 : source.height/video.videoHeight;
+    return labelCanvas(source,left*xRatio,top*yRatio,frame.width*xRatio/scale,frame.height*yRatio/scale,maxSide);
   }
 
   function showReading(text) {
@@ -764,14 +909,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
       }
       const tess = await loadStockOcrLibrary(vendor);
       if (!current(turn)) return;
-      activeWorker = await new Promise((resolve,reject)=>{
-        tess.createWorker('eng',1,{
-          workerPath:new URL('worker.min.js',vendor).href,
-          corePath:new URL('tesseract-core-lstm.wasm.js',vendor).href,
-          langPath:vendor.href.replace(/\/$/,''),
-          workerBlobURL:false,cacheMethod:'none',errorHandler:reject,
-        }).then(resolve,reject);
-      });
+      activeWorker = await createStockOcrWorker(tess,vendor);
       if (!current(turn)) {
         await activeWorker.terminate();
         return;
@@ -810,12 +948,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
 
   capture.onclick = ()=>{
     if (!video.videoWidth || !video.videoHeight) return;
-    const frame = guide.getBoundingClientRect(), shown = video.getBoundingClientRect();
-    // The preview uses object-fit: cover. Map the visible guide to the camera frame.
-    const scale = Math.max(shown.width/video.videoWidth,shown.height/video.videoHeight);
-    const left = (frame.left-shown.left+(video.videoWidth*scale-shown.width)/2)/scale;
-    const top = (frame.top-shown.top+(video.videoHeight*scale-shown.height)/2)/scale;
-    const canvas = labelCanvas(video,left,top,frame.width/scale,frame.height/scale);
+    const canvas = cameraGuideCanvas();
     const fullPhoto = labelCanvas(video,0,0,video.videoWidth,video.videoHeight);
     void recognize(canvas,clearAttempt(),{preview:fullPhoto});
   };
@@ -876,11 +1009,15 @@ function initStockCodeScanner(getCatalog,onConfirm) {
       status.textContent = messages[result.status];
       return;
     }
-    matchRow = result.row;
+    showMatch(result.row,catalog,selected);
+  }
+
+  function showMatch(row,catalog,selected) {
+    matchRow = row;
     matchedCatalog = catalog;
     reviewedText = reading.value;
-    match.textContent = ['所选编号 '+selected,matchRow.name,matchRow.erp && 'ERP '+matchRow.erp,
-                         matchRow.partNo && 'Part No. '+matchRow.partNo].filter(Boolean).join('\n');
+    match.textContent = [selected && '所选编号 '+selected,row.name,row.erp && 'ERP '+row.erp,
+                         row.partNo && 'Part No. '+row.partNo].filter(Boolean).join('\n');
     match.hidden = false;
     status.textContent = '';
     confirm.disabled = false;
@@ -888,7 +1025,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
 
   crop.onclick = ()=>photoCrop.open(image);
   camera.onclick = ()=>void startCamera();
-  confirm.onclick = ()=>{
+  bindStockCodeAction(confirm,()=>{
     if (!matchRow || !dialog.open || confirm.disabled || reading.value!==reviewedText) return;
     if (getCatalog() !== matchedCatalog) {
       clearAttempt();
@@ -899,7 +1036,7 @@ function initStockCodeScanner(getCatalog,onConfirm) {
     clearAttempt();
     dialog.close();
     onConfirm(row);
-  };
+  });
   dialog.addEventListener('close',()=>{if (!dialog.open) clearAttempt()});
   window.addEventListener('pagehide',()=>{
     if (dialog.open) {

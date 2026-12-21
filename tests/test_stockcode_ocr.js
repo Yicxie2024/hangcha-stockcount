@@ -4,8 +4,8 @@ const {join} = require('node:path');
 const vm = require('node:vm');
 
 const scripts = ['location-lookup.js','stockcode-ocr.js'].map(name=>readFileSync(join(__dirname,'..',name),'utf8'));
-const {matchStockCode:match,stockCodeQuadIsUsable,stockCodeQuadProjection} = vm.runInNewContext(
-  scripts.join('\n')+'\n({matchStockCode,stockCodeQuadIsUsable,stockCodeQuadProjection})'
+const {matchStockCode:match,matchLiveStockCode,stockCodeQuadIsUsable,stockCodeQuadProjection} = vm.runInNewContext(
+  scripts.join('\n')+'\n({matchStockCode,matchLiveStockCode,stockCodeQuadIsUsable,stockCodeQuadProjection})'
 );
 const part = {erp:'91.00.00.000000001',partNo:'00-AB/01',legacyCodes:['B0099991'],referenceNote:'ONLY-A-NOTE'};
 const other = {erp:'91.00.00.000000002',partNo:'GB/T 70.1-2000'};
@@ -36,6 +36,20 @@ assert.equal(status('8 cable AP152–710002–000', fieldCatalog), 'unknown');
 assert.equal(status('AP152–710002–000', fieldCatalog), 'matched');
 assert.equal(status('Order number: 91.07.06.910716120', fieldCatalog), 'unknown');
 assert.equal(status('Lokaties: A05-2-108', fieldCatalog), 'unknown');
+
+assert.equal(matchLiveStockCode('ERP: 91.07.06.910716120',fieldCatalog),fieldCatalog.at(-1));
+assert.equal(matchLiveStockCode('Cable (AP152–710002–000)',fieldCatalog),fieldCatalog.at(-1));
+assert.equal(matchLiveStockCode('Part No: GB/T 70.1-2000',fieldCatalog),other);
+assert.equal(matchLiveStockCode('AP152-710002',fieldCatalog),null);
+assert.equal(matchLiveStockCode('ap152-710002-000:0%',fieldCatalog),null);
+assert.equal(matchLiveStockCode('ERP: AP152-710002-000',fieldCatalog),null);
+assert.equal(matchLiveStockCode('Your order number: AP152-710002-000',fieldCatalog),null);
+assert.equal(matchLiveStockCode('Lokaties: AP152-710002-000',fieldCatalog),null);
+assert.equal(matchLiveStockCode('Order number:\nAP152-710002-000',fieldCatalog),null);
+assert.equal(matchLiveStockCode('Cable AP152-710002-000 00-AB/01',fieldCatalog),null);
+assert.equal(matchLiveStockCode('Cable AP152-710002-000',[
+  ...fieldCatalog,{erp:'91.00.00.000000003',partNo:code},
+]),null);
 
 const quad = [{x:.12,y:.21},{x:.81,y:.08},{x:.89,y:.45},{x:.08,y:.71}];
 assert.equal(stockCodeQuadIsUsable(quad,1000,800),true);
