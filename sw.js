@@ -1,5 +1,5 @@
-const CACHE='hangcha-stockcount-v0.4.25';
-const STATIC=['./','./index.html','./styles.css?v=0.4.25','./app.js','./app.js?v=0.4.25','./count-progress.js?v=0.4.25','./location-lookup.js?v=0.4.25','./wheel-picker.js?v=0.4.25','./stockcode-ocr.js?v=0.4.25','./manifest.webmanifest','./icon.svg'];
+const CACHE='hangcha-stockcount-v0.4.26';
+const STATIC=['./','./index.html','./styles.css?v=0.4.26','./app.js','./app.js?v=0.4.26','./count-progress.js?v=0.4.26','./location-lookup.js?v=0.4.26','./wheel-picker.js?v=0.4.26','./stockcode-ocr.js?v=0.4.26','./manifest.webmanifest','./icon.svg'];
 const OCR_CACHE='stockcount-ocr-engine-7.0.0';
 const OCR_ASSETS=new Set(['tesseract.min.js','worker.min.js','tesseract-core-lstm.wasm.js','eng.traineddata.gz']
   .map(name=>new URL('vendor/ocr/'+name,self.registration.scope).pathname));

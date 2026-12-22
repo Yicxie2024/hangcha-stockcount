@@ -4,6 +4,7 @@ const {join} = require('node:path');
 const vm = require('node:vm');
 const source = name => readFileSync(join(__dirname,'..',name),'utf8');
 const context = vm.createContext({assert});
+vm.runInContext(source('location-lookup.js'),context);
 vm.runInContext(source('count-progress.js'),context);
 vm.runInContext(source('app.js').replace(/\binit\(\);\s*$/,''),context);
 vm.runInContext(`
@@ -35,4 +36,24 @@ vm.runInContext(`
  assert.equal(counted.remaining[1].shelves.includes('A01'),false);
  assert.equal(getCountScopeProgress(assigned.shelves,markers,[earlierCount],'A','B').done,4);
  assert.equal(getCountScopeProgress(assigned.shelves,markers,[{...earlierCount,deleted:true}],'A','B').done,3);
+ const baseline=[
+  {erp:'X',partNo:'PART',bookQty:20,locations:['A010201','A010202','A010202-I','A010601','K020501']},
+  {erp:' x ',partNo:'part',bookQty:5,location:'A010203 / A010601'},
+  {erp:'Y',bookQty:null,location:'A0103'},
+  {erp:'Z',bookQty:'0.0',locations:['A0104','K010501']},
+  {partNo:'OTHER',bookQty:1,locations:['A020207-I','K080501','A01','A0113','A010','备注']},
+  {partNo:'PENDING',bookQty:1,locations:['A011201']},
+  {name:'Unidentified entry',bookQty:2,locations:['A0301']},
+ ];
+ const weights=countBaselineShelfPoints(baseline);
+ assert.deepEqual([...weights],[['1:A01',2],['2:A01',1],['2:K02',1],['1:A02',1],['2:K08',1],['3:A01',1]]);
+ const weighted=getCountScopeProgress(assigned.shelves,[],[earlierCount,...moreCounts],'A','B',weights);
+ assert.deepEqual([weighted.total,weighted.done,weighted.pointsTotal,weighted.pointsDone],[63,3,6,4]);
+ assert.deepEqual(weighted.remaining.map(group=>group.pointsLeft),[0,1,1]);
+ const marked=getCountScopeProgress(assigned.shelves,markers,[earlierCount],'A','B',weights);
+ assert.deepEqual([marked.pointsTotal,marked.pointsDone],[6,5]);
+ const removed=getCountScopeProgress(assigned.shelves,markers,[{...earlierCount,deleted:true}],'A','B',weights);
+ assert.deepEqual([removed.pointsTotal,removed.pointsDone],[6,4]);
+ const noPoints=getCountScopeProgress(['J01'],[mark('J01',1)],[],'A','B',weights);
+ assert.deepEqual([noPoints.total,noPoints.done,noPoints.pointsTotal,noPoints.pointsDone],[3,1,0,0]);
 `,context);
